@@ -408,6 +408,12 @@ export interface Translation {
         retryLoad: string
         olderMessagesFailed: string
         newerMessagesFailed: string
+        commandInvokeFailed: string
+        usedApplicationCommand: string
+        sendingCommand: string
+        applicationDidNotRespond: string
+        onlyYouCanSeeThis: string
+        dismissMessage: string
     }
     search: {
         link: string
@@ -571,6 +577,24 @@ export interface Translation {
         applicationCommandGlobalScope: string
         applicationCommandJson: string
         applicationCommandJsonInvalid: string
+        applicationCommandBuilder: string
+        addCommand: string
+        noApplicationCommands: string
+        removeCommand: string
+        commandName: string
+        commandDescription: string
+        commandType: string
+        commandTypeChatInput: string
+        commandTypeUser: string
+        commandTypeMessage: string
+        commandOptions: string
+        addOption: string
+        removeOption: string
+        optionName: string
+        optionDescription: string
+        optionType: string
+        optionRequired: string
+        optionAutocomplete: string
         applicationCommandsSaved: string
         applicationCommandsSaveFailed: string
         activeGrants: string

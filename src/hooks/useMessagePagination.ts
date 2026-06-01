@@ -2,6 +2,7 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } fr
 import axios from 'axios'
 import { messageApi } from '@/api/client'
 import { useMessageStore, type PendingMessage } from '@/stores/messageStore'
+import { useInteractionStore, type PendingInteraction } from '@/stores/interactionStore'
 import { useReadStateStore } from '@/stores/readStateStore'
 import type { DtoMessage } from '@/types'
 import {
@@ -20,6 +21,7 @@ const JUMP_WINDOW_SIZE = 100
 const SMALL_FETCH_PAGE_SIZE = 20
 const EMPTY_MESSAGES: DtoMessage[] = []
 const EMPTY_PENDING_MESSAGES: PendingMessage[] = []
+const EMPTY_PENDING_INTERACTIONS: PendingInteraction[] = []
 const EMPTY_MESSAGE_ROW_KEYS: Record<string, string> = {}
 const ESTIMATED_ROW_PX = 44
 const MIN_GAP_HEIGHT = 96
@@ -656,6 +658,7 @@ function buildTimelineRows(
   state: TimelineState | null,
   messages: DtoMessage[],
   pendingMessages: PendingMessage[],
+  pendingInteractions: PendingInteraction[],
   messageRowKeys: Record<string, string>,
 ): MessageTimelineRow[] {
   if (!state) return []
@@ -676,6 +679,7 @@ function buildTimelineRows(
   let previousRenderableMessage:
     | { message: DtoMessage; createdAt?: number; dayLabel: string }
     | null = null
+  let previousDayLabel: string | null = null
   const firstSegment = state.segments.find((segment) => segment.type === 'loaded')
   const showConversationStart = state.segments.length === 0 ||
     (state.segments[0]?.type !== 'gap' && firstSegment != null)
@@ -704,6 +708,7 @@ function buildTimelineRows(
         heightPx: segment.heightPx,
       })
       previousRenderableMessage = null
+      previousDayLabel = null
       return
     }
 
@@ -721,7 +726,7 @@ function buildTimelineRows(
 
       const dayLabel = getMessageDayLabel(rowMessage)
       const localPreviousMessage = previousRenderableMessage
-      const shouldShowDivider = !localPreviousMessage || dayLabel !== localPreviousMessage.dayLabel
+      const shouldShowDivider = previousDayLabel == null || dayLabel !== previousDayLabel
 
       if (shouldShowDivider) {
         rows.push({
@@ -730,6 +735,7 @@ function buildTimelineRows(
           label: dayLabel,
         })
       }
+      previousDayLabel = dayLabel
 
       if (
         localPreviousMessage?.message.id != null &&
@@ -759,8 +765,45 @@ function buildTimelineRows(
     })
   })
 
-  pendingMessages.forEach((pendingMessage) => {
-    if (renderedPendingLocalIds.has(pendingMessage.localId)) return
+  const pendingItems = [
+    ...pendingMessages
+      .filter((pendingMessage) => !renderedPendingLocalIds.has(pendingMessage.localId))
+      .map((pendingMessage) => ({
+        kind: 'message' as const,
+        createdAt: pendingMessage.createdAt,
+        pendingMessage,
+      })),
+    ...pendingInteractions.map((interaction) => ({
+      kind: 'application-command' as const,
+      createdAt: interaction.createdAt,
+      interaction,
+    })),
+  ].sort((left, right) => left.createdAt - right.createdAt)
+
+  pendingItems.forEach((item) => {
+    if (item.kind === 'application-command') {
+      const dayLabel = getDayLabelForDate(new Date(item.interaction.createdAt))
+      const shouldShowDivider = previousDayLabel == null || dayLabel !== previousDayLabel
+
+      if (shouldShowDivider) {
+        rows.push({
+          kind: 'date-divider',
+          key: `date:appcmd:${item.interaction.localId}`,
+          label: dayLabel,
+        })
+      }
+      previousDayLabel = dayLabel
+
+      rows.push({
+        kind: 'application-command',
+        key: `appcmd:${item.interaction.localId}`,
+        interaction: item.interaction,
+      })
+      previousRenderableMessage = null
+      return
+    }
+
+    const pendingMessage = item.pendingMessage
 
     const isConfirmed = pendingMessage.status === 'confirmed' && pendingMessage.message.id != null
     const deliveryState: 'sending' | 'failed' | undefined = isConfirmed
@@ -771,7 +814,7 @@ function buildTimelineRows(
     const optimisticCreatedAt = isConfirmed ? undefined : pendingMessage.createdAt
     const dayLabel = getMessageDayLabel(pendingMessage.message, optimisticCreatedAt)
     const localPreviousMessage = previousRenderableMessage
-    const shouldShowDivider = !localPreviousMessage || dayLabel !== localPreviousMessage.dayLabel
+    const shouldShowDivider = previousDayLabel == null || dayLabel !== previousDayLabel
 
     if (shouldShowDivider) {
       rows.push({
@@ -780,6 +823,7 @@ function buildTimelineRows(
         label: dayLabel,
       })
     }
+    previousDayLabel = dayLabel
 
     rows.push({
       kind: 'message',
@@ -1095,6 +1139,9 @@ export function useMessagePagination(
   const pendingMessages = useMessageStore((s) =>
     channelId ? (s.pendingMessages[channelId] ?? EMPTY_PENDING_MESSAGES) : EMPTY_PENDING_MESSAGES,
   )
+  const pendingInteractions = useInteractionStore((s) =>
+    channelId ? (s.pendingInteractions[channelId] ?? EMPTY_PENDING_INTERACTIONS) : EMPTY_PENDING_INTERACTIONS,
+  )
   const messageRowKeys = useMessageStore((s) =>
     channelId ? (s.messageRowKeys[channelId] ?? EMPTY_MESSAGE_ROW_KEYS) : EMPTY_MESSAGE_ROW_KEYS,
   )
@@ -1113,7 +1160,7 @@ export function useMessagePagination(
   const activeFocusTargetRowKey = timelineChannelId === channelId ? focusTargetRowKey : null
   const prevRowMapRef = useRef<Map<string, MessageTimelineRow>>(new Map())
   const rows = useMemo(() => {
-    const newRows = buildTimelineRows(activeTimelineState, messages, pendingMessages, messageRowKeys)
+    const newRows = buildTimelineRows(activeTimelineState, messages, pendingMessages, pendingInteractions, messageRowKeys)
     // Stabilize row object references so memo(ListItem) can skip unchanged rows.
     // buildTimelineRows always creates new wrapper objects even for unchanged messages;
     // reusing the previous object when content is identical prevents all ~50 visible
@@ -1129,7 +1176,7 @@ export function useMessagePagination(
     })
     prevRowMapRef.current = new Map(stabilized.map((r) => [r.key, r]))
     return stabilized
-  }, [activeTimelineState, messageRowKeys, messages, pendingMessages])
+  }, [activeTimelineState, messageRowKeys, messages, pendingInteractions, pendingMessages])
   const mode = activeTimelineState?.mode ?? 'live-tail'
   const activeTargetMessageId =
     jumpRequest?.messageId ??

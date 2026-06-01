@@ -143,6 +143,12 @@ const MESSAGE_REFERENCE_FETCH_LIMIT = 20
 const RECENT_EMOJI_KEY = 'gochat_recent_emojis'
 const QUICK_REACTION_COUNT = 3
 const DEFAULT_QUICK_REACTIONS = ['👍', '❤️', '😂', '🎉', '😮', '😢']
+type MessageActionMenuComponent = ComponentType<{
+  children?: ReactNode
+  className?: string
+  disabled?: boolean
+  onClick?: () => void
+}>
 
 // Default English join messages (fallback)
 const DEFAULT_JOIN_MESSAGES = [
@@ -364,6 +370,15 @@ export default function MessageItem({
     : `pending:${message.nonce ?? authorName}`
   const isOwn = currentUser?.id !== undefined && String(message.author?.id) === String(currentUser.id)
   const isPendingMessage = deliveryState != null
+  const interactionUserId = message.interaction?.user_id != null ? String(message.interaction.user_id) : null
+  const interactionCommandName = message.interaction?.command_name?.trim() || null
+  const interactionUserName = interactionUserId
+    ? resolver?.user?.(interactionUserId)
+      ?? members.find((m) => String(m.user?.id) === interactionUserId)?.username
+      ?? members.find((m) => String(m.user?.id) === interactionUserId)?.user?.name
+      ?? `User ${interactionUserId}`
+    : null
+  const showInteractionUsage = interactionUserId != null && interactionCommandName != null
   const isInformationalMessage =
     message.type === JOIN_MESSAGE_TYPE ||
     message.type === THREAD_CREATED_MESSAGE_TYPE ||
@@ -463,6 +478,23 @@ export default function MessageItem({
   function handleAuthorClick(e: React.MouseEvent<HTMLElement>) {
     e.stopPropagation()
     openAuthorProfileFromElement(e.currentTarget)
+  }
+
+  function handleInteractionUserClick(e: React.MouseEvent<HTMLElement>) {
+    e.stopPropagation()
+    if (!interactionUserId) return
+    const rect = e.currentTarget.getBoundingClientRect()
+    if (resolver?.onUserClick) {
+      resolver.onUserClick(interactionUserId, rect.right, rect.top)
+      return
+    }
+    openUserProfile(
+      interactionUserId,
+      serverId ?? null,
+      rect.right,
+      rect.top,
+      interactionUserName ?? t('common.unknown'),
+    )
   }
 
   function handleReferencedAuthorClick(e: React.MouseEvent) {
@@ -680,8 +712,8 @@ export default function MessageItem({
   }
 
   function renderMessageActionMenu(
-    Item: ComponentType<any>,
-    Separator: ComponentType<any>,
+    Item: MessageActionMenuComponent,
+    Separator: ComponentType,
     copySegmentExtra?: ReactNode,
   ) {
     return (
@@ -1059,6 +1091,27 @@ export default function MessageItem({
                 </DropdownMenu>
               </div>
             )}
+            {showInteractionUsage && (
+              <div className="relative flex items-center gap-2 pl-12 text-sm text-muted-foreground">
+                <div className="absolute left-[27px] top-5 h-5 w-px bg-border/80" />
+                <button
+                  type="button"
+                  onClick={handleInteractionUserClick}
+                  data-message-interactive="true"
+                  className="min-w-0 truncate font-semibold text-foreground hover:underline"
+                >
+                  {interactionUserName}
+                </button>
+                <span className="rounded-[3px] bg-emerald-400/10 px-1 py-0.5 text-[10px] font-bold leading-none text-emerald-400">
+                  CODE
+                </span>
+                <span>{t('chat.usedApplicationCommand', { defaultValue: 'used' })}</span>
+                <span className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-blue-500/18 px-1.5 py-0.5 text-xs font-semibold text-blue-300">
+                  <Hash className="h-3 w-3 shrink-0" />
+                  <span className="truncate">{interactionCommandName}</span>
+                </span>
+              </div>
+            )}
             {showReplyPreview && (
               <div
                 role={canOpenReference ? 'button' : undefined}
@@ -1105,7 +1158,7 @@ export default function MessageItem({
               </div>
             )}
             <div className="flex items-start gap-3">
-            {isGrouped && !showReplyPreview ? (
+            {isGrouped && !showReplyPreview && !showInteractionUsage ? (
               /* Compact grouped row: no avatar — hover reveals timestamp in left gutter */
               <div className="w-9 shrink-0 flex items-center justify-end mt-0.5">
                 <span className="text-[10px] text-muted-foreground opacity-0 group-hover:opacity-100 transition-opacity leading-none tabular-nums select-none">
@@ -1133,7 +1186,7 @@ export default function MessageItem({
             )}
 
             <div className="min-w-0 flex-1">
-              {(!isGrouped || showReplyPreview) && !useInlineInformationalLayout && (
+              {(!isGrouped || showReplyPreview || showInteractionUsage) && !useInlineInformationalLayout && (
                 <div className="flex items-baseline gap-2">
                   {/* Clickable author name */}
                   {renderAuthorContextMenu(

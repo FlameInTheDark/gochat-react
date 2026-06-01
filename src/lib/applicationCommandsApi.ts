@@ -40,6 +40,7 @@ export interface ApplicationCommand {
   integration_types?: number[];
   nsfw?: boolean;
   bot_name?: string;
+  application_icon?: string | null;
 }
 
 export interface ApplicationCommandIndexApplication {
@@ -91,9 +92,20 @@ export const applicationCommandsApi = {
     const response = await axiosInstance.get<ApplicationCommandIndex>(
       `${apiBase()}/guilds/${id(guildId)}/application-command-index`,
     );
+    const applications = response.data?.applications ?? [];
+    const applicationById = new Map(
+      applications.map((application) => [String(application.id), application] as const),
+    );
     return {
-      applications: response.data?.applications ?? [],
-      application_commands: response.data?.application_commands ?? [],
+      applications,
+      application_commands: (response.data?.application_commands ?? []).map((command) => {
+        const application = applicationById.get(String(command.application_id));
+        return {
+          ...command,
+          bot_name: command.bot_name ?? application?.name,
+          application_icon: application?.icon ?? null,
+        };
+      }),
       version: response.data?.version ?? '0',
     };
   },
