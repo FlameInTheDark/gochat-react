@@ -70,7 +70,6 @@ export default function ApplicationCommandUsageRow({
           )}
           <span className="min-w-0">
             {userNameNode}
-            <span className="mx-1 text-[10px] font-bold text-emerald-400/90">CODE</span>
             {t('chat.usedApplicationCommand', { defaultValue: 'used' })}
           </span>
           <span className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-blue-500/18 px-1.5 py-0.5 text-xs font-semibold text-blue-300">
