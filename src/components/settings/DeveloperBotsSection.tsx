@@ -32,6 +32,13 @@ import { Label } from "@/components/ui/label";
 import { Separator } from "@/components/ui/separator";
 import { Textarea } from "@/components/ui/textarea";
 import {
+  Select,
+  SelectContent,
+  SelectItem,
+  SelectTrigger,
+  SelectValue,
+} from "@/components/ui/select";
+import {
   BOT_PERMISSION_BASELINE,
   BotPermissionPicker,
 } from "@/components/settings/BotPermissionPicker";
@@ -46,6 +53,9 @@ import {
 import {
   applicationCommandsApi,
   type ApplicationCommand,
+  type ApplicationCommandOption,
+  type ApplicationCommandOptionType,
+  type ApplicationCommandType,
 } from "@/lib/applicationCommandsApi";
 import { cn } from "@/lib/utils";
 
@@ -90,6 +100,57 @@ function isActiveGrant(grant: BotInstallGrant): boolean {
 }
 
 type Translate = ReturnType<typeof useTranslation>["t"];
+type EditableApplicationCommand = Omit<
+  Partial<ApplicationCommand>,
+  "type" | "name" | "description" | "options" | "contexts" | "integration_types" | "nsfw"
+> & {
+  type: ApplicationCommandType;
+  name: string;
+  description: string;
+  options: ApplicationCommandOption[];
+  contexts: number[];
+  integration_types: number[];
+  nsfw: boolean;
+};
+
+const APPLICATION_COMMAND_TYPES: ApplicationCommandType[] = [1, 2, 3];
+const APPLICATION_COMMAND_OPTION_TYPES: ApplicationCommandOptionType[] = [3, 4, 5, 6, 7, 8, 9, 10, 11];
+
+function commandTypeLabel(type: ApplicationCommandType, t: Translate): string {
+  switch (type) {
+    case 2:
+      return t("developerBots.commandTypeUser");
+    case 3:
+      return t("developerBots.commandTypeMessage");
+    default:
+      return t("developerBots.commandTypeChatInput");
+  }
+}
+
+function optionTypeLabel(type: ApplicationCommandOptionType): string {
+  switch (type) {
+    case 3:
+      return "String";
+    case 4:
+      return "Integer";
+    case 5:
+      return "Boolean";
+    case 6:
+      return "User";
+    case 7:
+      return "Channel";
+    case 8:
+      return "Role";
+    case 9:
+      return "Mentionable";
+    case 10:
+      return "Number";
+    case 11:
+      return "Attachment";
+    default:
+      return `Type ${type}`;
+  }
+}
 
 function formatDate(value: string | number | null | undefined, t: Translate): string {
   if (value == null || value === "") return t("developerBots.never");
@@ -103,7 +164,7 @@ function idString(value: Snowflake | undefined): string {
   return value == null ? "" : String(value);
 }
 
-function editableApplicationCommand(command: ApplicationCommand) {
+function editableApplicationCommand(command: ApplicationCommand): EditableApplicationCommand {
   return {
     type: command.type,
     name: command.name,
@@ -116,8 +177,69 @@ function editableApplicationCommand(command: ApplicationCommand) {
   };
 }
 
-function applicationCommandsJson(commands: ApplicationCommand[]): string {
-  return JSON.stringify(commands.map(editableApplicationCommand), null, 2);
+function createApplicationCommandDraft(): EditableApplicationCommand {
+  return {
+    type: 1,
+    name: "",
+    description: "",
+    options: [],
+    default_member_permissions: null,
+    contexts: [0, 1],
+    integration_types: [0],
+    nsfw: false,
+  };
+}
+
+function createApplicationCommandOptionDraft(): ApplicationCommandOption {
+  return {
+    type: 3,
+    name: "",
+    description: "",
+    required: false,
+  };
+}
+
+function serializeCommandOptions(options: ApplicationCommandOption[]): ApplicationCommandOption[] {
+  return options
+    .map((option) => {
+      const next: ApplicationCommandOption = {
+        ...option,
+        name: option.name.trim(),
+        description: option.description.trim(),
+        required: Boolean(option.required),
+        autocomplete: Boolean(option.autocomplete),
+      };
+      if (!next.name || !next.description) return null;
+      if (!next.required) delete next.required;
+      if (!next.autocomplete) delete next.autocomplete;
+      if (next.choices?.length === 0) delete next.choices;
+      if (next.options?.length === 0) delete next.options;
+      return next;
+    })
+    .filter((option): option is ApplicationCommandOption => option != null)
+    .sort((left, right) => Number(Boolean(right.required)) - Number(Boolean(left.required)));
+}
+
+function serializeApplicationCommands(commands: EditableApplicationCommand[]): Partial<ApplicationCommand>[] {
+  return commands
+    .map((command) => {
+      const type = Number(command.type) as ApplicationCommandType;
+      const next: Partial<ApplicationCommand> = {
+        type,
+        name: command.name.trim(),
+        description: type === 1 ? command.description.trim() : "",
+        default_member_permissions: command.default_member_permissions ?? null,
+        contexts: command.contexts?.length ? command.contexts : [0, 1],
+        integration_types: command.integration_types?.length ? command.integration_types : [0],
+        nsfw: Boolean(command.nsfw),
+      };
+      if (!next.name) return null;
+      if (type === 1) {
+        next.options = serializeCommandOptions(command.options ?? []);
+      }
+      return next;
+    })
+    .filter((command): command is Partial<ApplicationCommand> => command != null);
 }
 
 function normalizeDiscoveryTag(value: string): string {
@@ -145,7 +267,7 @@ export default function DeveloperBotsSection() {
   const [grantBusy, setGrantBusy] = useState(false);
   const [commandsBusy, setCommandsBusy] = useState(false);
   const [commandGuildId, setCommandGuildId] = useState("");
-  const [commandsJson, setCommandsJson] = useState("[]");
+  const [commandDrafts, setCommandDrafts] = useState<EditableApplicationCommand[]>([]);
   const [oneTimeToken, setOneTimeToken] = useState<string | null>(null);
   const [installUrl, setInstallUrl] = useState<string | null>(null);
   const [tagDraft, setTagDraft] = useState("");
@@ -263,10 +385,10 @@ export default function DeveloperBotsSection() {
 
   useEffect(() => {
     if (!selectedBotId) {
-      setCommandsJson("[]");
+      setCommandDrafts([]);
       return;
     }
-    setCommandsJson(applicationCommandsJson(applicationCommands));
+    setCommandDrafts(applicationCommands.map(editableApplicationCommand));
   }, [applicationCommands, selectedBotId, commandScopeGuildId]);
 
   async function handleCreateBot() {
@@ -510,24 +632,13 @@ export default function DeveloperBotsSection() {
 
   async function handleSaveApplicationCommands() {
     if (!selectedBot || commandsBusy) return;
-
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(commandsJson);
-    } catch {
-      toast.error(t("developerBots.applicationCommandJsonInvalid"));
-      return;
-    }
-    if (!Array.isArray(parsed)) {
-      toast.error(t("developerBots.applicationCommandJsonInvalid"));
-      return;
-    }
+    const commands = serializeApplicationCommands(commandDrafts);
 
     setCommandsBusy(true);
     try {
       await applicationCommandsApi.bulkOverwriteDeveloperCommands(
         selectedBot.bot_user_id,
-        parsed as Partial<ApplicationCommand>[],
+        commands,
         commandScopeGuildId,
       );
       await queryClient.invalidateQueries({
@@ -537,12 +648,63 @@ export default function DeveloperBotsSection() {
           commandScopeGuildId ?? "global",
         ],
       });
+      await queryClient.invalidateQueries({
+        queryKey: ["application-command-index"],
+      });
       toast.success(t("developerBots.applicationCommandsSaved"));
     } catch {
       toast.error(t("developerBots.applicationCommandsSaveFailed"));
     } finally {
       setCommandsBusy(false);
     }
+  }
+
+  function addApplicationCommandDraft() {
+    setCommandDrafts((current) => [...current, createApplicationCommandDraft()]);
+  }
+
+  function updateApplicationCommandDraft(
+    index: number,
+    updater: (command: EditableApplicationCommand) => EditableApplicationCommand,
+  ) {
+    setCommandDrafts((current) =>
+      current.map((command, commandIndex) =>
+        commandIndex === index ? updater(command) : command,
+      ),
+    );
+  }
+
+  function removeApplicationCommandDraft(index: number) {
+    setCommandDrafts((current) =>
+      current.filter((_, commandIndex) => commandIndex !== index),
+    );
+  }
+
+  function addApplicationCommandOption(commandIndex: number) {
+    updateApplicationCommandDraft(commandIndex, (command) => ({
+      ...command,
+      options: [...(command.options ?? []), createApplicationCommandOptionDraft()],
+    }));
+  }
+
+  function updateApplicationCommandOption(
+    commandIndex: number,
+    optionIndex: number,
+    updater: (option: ApplicationCommandOption) => ApplicationCommandOption,
+  ) {
+    updateApplicationCommandDraft(commandIndex, (command) => ({
+      ...command,
+      options: (command.options ?? []).map((option, currentOptionIndex) =>
+        currentOptionIndex === optionIndex ? updater(option) : option,
+      ),
+    }));
+  }
+
+  function removeApplicationCommandOption(commandIndex: number, optionIndex: number) {
+    updateApplicationCommandDraft(commandIndex, (command) => ({
+      ...command,
+      options: (command.options ?? []).filter((_, currentOptionIndex) => currentOptionIndex !== optionIndex),
+    }));
   }
 
   function addDiscoveryTags(raw: string): boolean {
@@ -1050,7 +1212,7 @@ export default function DeveloperBotsSection() {
                 </Button>
               </div>
 
-              <div className="mt-4 grid gap-4 md:grid-cols-[minmax(0,1fr)_minmax(0,2fr)]">
+              <div className="mt-4 grid gap-4 md:grid-cols-[minmax(14rem,0.65fr)_minmax(0,2fr)]">
                 <div className="space-y-2">
                   <Label htmlFor="bot-command-guild">
                     {t("developerBots.applicationCommandGuildScope")}
@@ -1064,25 +1226,238 @@ export default function DeveloperBotsSection() {
                     onChange={(event) => setCommandGuildId(event.target.value)}
                   />
                 </div>
-                <div className="space-y-2">
-                  <Label htmlFor="bot-command-json">
-                    {t("developerBots.applicationCommandJson")}
-                  </Label>
-                  <Textarea
-                    id="bot-command-json"
-                    value={commandsJson}
-                    spellCheck={false}
-                    className="min-h-[220px] font-mono text-xs"
-                    onChange={(event) => setCommandsJson(event.target.value)}
-                  />
+                <div className="space-y-3">
+                  <div className="flex items-center justify-between gap-3">
+                    <Label>{t("developerBots.applicationCommandBuilder")}</Label>
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="gap-2"
+                      onClick={addApplicationCommandDraft}
+                      disabled={commandsBusy}
+                    >
+                      <Plus className="h-4 w-4" />
+                      {t("developerBots.addCommand")}
+                    </Button>
+                  </div>
+
+                  {commandDrafts.length === 0 ? (
+                    <div className="rounded-md border border-dashed border-border bg-muted/20 px-3 py-5 text-sm text-muted-foreground">
+                      {t("developerBots.noApplicationCommands")}
+                    </div>
+                  ) : (
+                    <div className="space-y-3">
+                      {commandDrafts.map((command, commandIndex) => (
+                        <div
+                          key={`${command.name || "new-command"}-${commandIndex}`}
+                          className="rounded-md border border-border bg-muted/20 p-3"
+                        >
+                          <div className="flex items-center justify-between gap-3">
+                            <div className="min-w-0">
+                              <div className="truncate text-sm font-semibold">
+                                /{command.name || t("developerBots.applicationCommands")}
+                              </div>
+                              <div className="text-xs text-muted-foreground">
+                                {commandTypeLabel(command.type, t)}
+                              </div>
+                            </div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
+                              aria-label={t("developerBots.removeCommand")}
+                              onClick={() => removeApplicationCommandDraft(commandIndex)}
+                              disabled={commandsBusy}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </Button>
+                          </div>
+
+                          <div className="mt-3 grid gap-3 md:grid-cols-[11rem_minmax(0,1fr)]">
+                            <div className="space-y-2">
+                              <Label>{t("developerBots.commandType")}</Label>
+                              <Select
+                                value={String(command.type)}
+                                onValueChange={(value) =>
+                                  updateApplicationCommandDraft(commandIndex, (current) => ({
+                                    ...current,
+                                    type: Number(value) as ApplicationCommandType,
+                                  }))
+                                }
+                              >
+                                <SelectTrigger className="w-full">
+                                  <SelectValue />
+                                </SelectTrigger>
+                                <SelectContent>
+                                  {APPLICATION_COMMAND_TYPES.map((type) => (
+                                    <SelectItem key={type} value={String(type)}>
+                                      {commandTypeLabel(type, t)}
+                                    </SelectItem>
+                                  ))}
+                                </SelectContent>
+                              </Select>
+                            </div>
+                            <div className="grid gap-3 sm:grid-cols-2">
+                              <div className="space-y-2">
+                                <Label>{t("developerBots.commandName")}</Label>
+                                <Input
+                                  value={command.name}
+                                  onChange={(event) =>
+                                    updateApplicationCommandDraft(commandIndex, (current) => ({
+                                      ...current,
+                                      name: event.target.value,
+                                    }))
+                                  }
+                                  placeholder="day"
+                                />
+                              </div>
+                              <div className="space-y-2">
+                                <Label>{t("developerBots.commandDescription")}</Label>
+                                <Input
+                                  value={command.description}
+                                  disabled={command.type !== 1}
+                                  onChange={(event) =>
+                                    updateApplicationCommandDraft(commandIndex, (current) => ({
+                                      ...current,
+                                      description: event.target.value,
+                                    }))
+                                  }
+                                  placeholder="Show today's forecast"
+                                />
+                              </div>
+                            </div>
+                          </div>
+
+                          {command.type === 1 && (
+                            <div className="mt-4 space-y-3">
+                              <div className="flex items-center justify-between gap-3">
+                                <Label>{t("developerBots.commandOptions")}</Label>
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant="outline"
+                                  className="gap-2"
+                                  onClick={() => addApplicationCommandOption(commandIndex)}
+                                  disabled={commandsBusy}
+                                >
+                                  <Plus className="h-4 w-4" />
+                                  {t("developerBots.addOption")}
+                                </Button>
+                              </div>
+
+                              {(command.options ?? []).map((option, optionIndex) => (
+                                <div
+                                  key={`${option.name || "new-option"}-${optionIndex}`}
+                                  className="grid gap-2 rounded-md border border-border/70 bg-background/60 p-2 lg:grid-cols-[9rem_minmax(0,1fr)_minmax(0,1.3fr)_auto]"
+                                >
+                                  <div className="space-y-1">
+                                    <Label className="text-xs">{t("developerBots.optionType")}</Label>
+                                    <Select
+                                      value={String(option.type)}
+                                      onValueChange={(value) =>
+                                        updateApplicationCommandOption(commandIndex, optionIndex, (current) => ({
+                                          ...current,
+                                          type: Number(value) as ApplicationCommandOptionType,
+                                        }))
+                                      }
+                                    >
+                                      <SelectTrigger className="w-full" size="sm">
+                                        <SelectValue />
+                                      </SelectTrigger>
+                                      <SelectContent>
+                                        {APPLICATION_COMMAND_OPTION_TYPES.map((type) => (
+                                          <SelectItem key={type} value={String(type)}>
+                                            {optionTypeLabel(type)}
+                                          </SelectItem>
+                                        ))}
+                                      </SelectContent>
+                                    </Select>
+                                  </div>
+                                  <div className="space-y-1">
+                                    <Label className="text-xs">{t("developerBots.optionName")}</Label>
+                                    <Input
+                                      value={option.name}
+                                      className="h-8"
+                                      placeholder="location"
+                                      onChange={(event) =>
+                                        updateApplicationCommandOption(commandIndex, optionIndex, (current) => ({
+                                          ...current,
+                                          name: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  <div className="space-y-1">
+                                    <Label className="text-xs">{t("developerBots.optionDescription")}</Label>
+                                    <Input
+                                      value={option.description}
+                                      className="h-8"
+                                      placeholder="The name of the location"
+                                      onChange={(event) =>
+                                        updateApplicationCommandOption(commandIndex, optionIndex, (current) => ({
+                                          ...current,
+                                          description: event.target.value,
+                                        }))
+                                      }
+                                    />
+                                  </div>
+                                  <div className="flex items-end gap-2">
+                                    <label className="flex h-8 items-center gap-2 rounded-md border border-border px-2 text-xs">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(option.required)}
+                                        onChange={(event) =>
+                                          updateApplicationCommandOption(commandIndex, optionIndex, (current) => ({
+                                            ...current,
+                                            required: event.target.checked,
+                                          }))
+                                        }
+                                      />
+                                      {t("developerBots.optionRequired")}
+                                    </label>
+                                    <label className="flex h-8 items-center gap-2 rounded-md border border-border px-2 text-xs">
+                                      <input
+                                        type="checkbox"
+                                        checked={Boolean(option.autocomplete)}
+                                        onChange={(event) =>
+                                          updateApplicationCommandOption(commandIndex, optionIndex, (current) => ({
+                                            ...current,
+                                            autocomplete: event.target.checked,
+                                          }))
+                                        }
+                                      />
+                                      {t("developerBots.optionAutocomplete")}
+                                    </label>
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="ghost"
+                                      className="h-8 w-8 p-0 text-muted-foreground hover:text-destructive"
+                                      aria-label={t("developerBots.removeOption")}
+                                      onClick={() => removeApplicationCommandOption(commandIndex, optionIndex)}
+                                      disabled={commandsBusy}
+                                    >
+                                      <X className="h-4 w-4" />
+                                    </Button>
+                                  </div>
+                                </div>
+                              ))}
+                            </div>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
                 </div>
               </div>
 
-              {applicationCommands.length > 0 && (
+              {commandDrafts.length > 0 && (
                 <div className="mt-4 flex flex-wrap gap-2">
-                  {applicationCommands.map((command) => (
+                  {commandDrafts.map((command, index) => (
                     <span
-                      key={idString(command.id)}
+                      key={`${command.name || "command"}-${index}`}
                       className="rounded-md border border-border bg-muted/30 px-2 py-1 text-xs"
                     >
                       /{command.name}

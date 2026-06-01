@@ -3,6 +3,18 @@ declare module '@/client' {
   interface DtoUser {
     is_bot?: boolean
   }
+
+  interface DtoMessageInteraction {
+    id?: number
+    application_id?: number
+    command_id?: number
+    command_name?: string
+    user_id?: number
+  }
+
+  interface DtoMessage {
+    interaction?: DtoMessageInteraction
+  }
 }
 
 // Re-export key API types for convenience
