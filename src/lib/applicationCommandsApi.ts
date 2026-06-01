@@ -42,6 +42,21 @@ export interface ApplicationCommand {
   bot_name?: string;
 }
 
+export interface ApplicationCommandIndexApplication {
+  id: Snowflake;
+  name: string;
+  description?: string;
+  icon?: string | null;
+  bot_id: Snowflake;
+  flags?: string;
+}
+
+export interface ApplicationCommandIndex {
+  applications: ApplicationCommandIndexApplication[];
+  application_commands: ApplicationCommand[];
+  version: Snowflake;
+}
+
 export interface InteractionOptionValue {
   name: string;
   type: ApplicationCommandOptionType;
@@ -72,6 +87,17 @@ const apiBase = () => getApiBaseUrl();
 const id = (value: Snowflake) => encodeURIComponent(String(value));
 
 export const applicationCommandsApi = {
+  async guildCommandIndex(guildId: Snowflake): Promise<ApplicationCommandIndex> {
+    const response = await axiosInstance.get<ApplicationCommandIndex>(
+      `${apiBase()}/guilds/${id(guildId)}/application-command-index`,
+    );
+    return {
+      applications: response.data?.applications ?? [],
+      application_commands: response.data?.application_commands ?? [],
+      version: response.data?.version ?? '0',
+    };
+  },
+
   async listVisible(params: {
     channelId: Snowflake;
     guildId?: Snowflake;
