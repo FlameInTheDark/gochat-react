@@ -1,8 +1,8 @@
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent } from 'react'
+import { Fragment, forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState, type MouseEvent } from 'react'
 import { createPortal } from 'react-dom'
 import { useParams } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { Hash, Shield, Paperclip, SendHorizontal } from 'lucide-react'
+import { Bot, Hash, Shield, Paperclip, SendHorizontal, X } from 'lucide-react'
 import { guildApi, rolesApi } from '@/api/client'
 import { ChannelType } from '@/types'
 import type { DtoChannel, DtoGuild } from '@/client'
@@ -16,6 +16,13 @@ import { useEmojiStore } from '@/stores/emojiStore'
 import { emojiUrl } from '@/lib/emoji'
 import { allEmojis } from '@/lib/emojiData'
 import { useGuildPermissions } from '@/hooks/useGuildPermissions'
+import {
+  applicationCommandsApi,
+  type ApplicationCommand,
+  type ApplicationCommandOption,
+  type InteractionOptionValue,
+} from '@/lib/applicationCommandsApi'
+import { PermissionBits } from '@/lib/permissions'
 
 // ── Types ─────────────────────────────────────────────────────────────────────
 
@@ -30,7 +37,11 @@ interface SuggestionItem {
   unicodeEmoji?: string // unicode emoji character (for unicode emoji type)
   serverName?: string  // server name for custom emoji
   description?: string // slash command result preview
+  section?: 'internal' | 'application'
+  applicationCommand?: ApplicationCommand
 }
+
+type CommandOptionDrafts = Record<string, string>
 
 // ── Slash commands ────────────────────────────────────────────────────────────
 
@@ -213,12 +224,78 @@ function roleColor(color: number | undefined): string | null {
   return `rgb(${r},${g},${b})`
 }
 
+function isValueOption(option: ApplicationCommandOption): boolean {
+  return option.type >= 3 && option.type <= 11
+}
+
+function commandGuildContextAllowed(command: ApplicationCommand): boolean {
+  return !command.contexts || command.contexts.length === 0 || command.contexts.includes(0)
+}
+
+function commandAllowedByMemberPermissions(command: ApplicationCommand, effectivePermissions: number, isPrivileged: boolean): boolean {
+  const raw = command.default_member_permissions
+  if (raw === null || raw === undefined || raw === '') return true
+  if (isPrivileged) return true
+  try {
+    const required = BigInt(String(raw))
+    const effective = BigInt(Math.trunc(effectivePermissions))
+    return (effective & required) === required
+  } catch {
+    return false
+  }
+}
+
+function optionPlaceholder(option: ApplicationCommandOption): string {
+  if (option.choices?.length) return option.choices.map((choice) => choice.name).slice(0, 3).join(', ')
+  switch (option.type) {
+    case 4:
+      return 'integer'
+    case 5:
+      return 'true / false'
+    case 6:
+      return 'user'
+    case 7:
+      return 'channel'
+    case 8:
+      return 'role'
+    case 9:
+      return 'mention'
+    case 10:
+      return 'number'
+    case 11:
+      return 'attachment'
+    default:
+      return option.name
+  }
+}
+
+function coerceOptionValue(option: ApplicationCommandOption, rawValue: string): string | number | boolean {
+  const value = rawValue.trim()
+  if (option.type === 4) {
+    const parsed = Number.parseInt(value, 10)
+    return Number.isNaN(parsed) ? value : parsed
+  }
+  if (option.type === 10) {
+    const parsed = Number.parseFloat(value)
+    return Number.isNaN(parsed) ? value : parsed
+  }
+  if (option.type === 5) {
+    return value.toLowerCase() === 'true' || value === '1' || value.toLowerCase() === 'yes'
+  }
+  return value
+}
+
+function visibleCommandOptions(options: ApplicationCommandOption[]): ApplicationCommandOption[] {
+  return options.filter(isValueOption)
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 interface Props {
   channelId: string
   channelName?: string
   onSend: (content: string) => void
+  onApplicationCommand?: (command: ApplicationCommand, options: InteractionOptionValue[]) => void
   onTyping: () => void
   disabled?: boolean
   topBar?: React.ReactNode
@@ -250,6 +327,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
   channelId,
   channelName,
   onSend,
+  onApplicationCommand,
   onTyping,
   disabled = false,
   topBar,
@@ -266,8 +344,13 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
 
   const containerRef = useRef<HTMLDivElement>(null)
   const editorRef = useRef<HTMLDivElement>(null)
+  const commandOptionInputRef = useRef<HTMLInputElement>(null)
   const [suggestions, setSuggestions] = useState<SuggestionItem[]>([])
   const [activeIdx, setActiveIdx] = useState(0)
+  const [slashQuery, setSlashQuery] = useState<string | null>(null)
+  const [selectedApplicationCommand, setSelectedApplicationCommand] = useState<ApplicationCommand | null>(null)
+  const [commandOptionDrafts, setCommandOptionDrafts] = useState<CommandOptionDrafts>({})
+  const [activeCommandOptionName, setActiveCommandOptionName] = useState<string | null>(null)
   const [emojiOpen, setEmojiOpen] = useState(false)
   const [gifOpen, setGifOpen] = useState(false)
   const [pickerBottom, setPickerBottom] = useState(64)
@@ -327,6 +410,87 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     staleTime: 60_000,
   })
 
+  const { data: commandIndex } = useQuery({
+    queryKey: ['application-command-index', serverId],
+    queryFn: () => applicationCommandsApi.guildCommandIndex(serverId!),
+    enabled: slashQuery !== null && !!serverId && !disabled,
+    staleTime: 60_000,
+    gcTime: 5 * 60_000,
+  })
+
+  const visibleApplicationCommands = useMemo(() => {
+    if (!serverId || !permissions.has(PermissionBits.USE_APPLICATION_COMMANDS)) return []
+    return (commandIndex?.application_commands ?? []).filter((command) => (
+      command.type === 1 &&
+      commandGuildContextAllowed(command) &&
+      commandAllowedByMemberPermissions(command, permissions.effectivePermissions, permissions.isOwner || permissions.isAdmin)
+    ))
+  }, [commandIndex?.application_commands, permissions, serverId])
+
+  const slashSuggestions = useMemo(() => {
+    if (slashQuery === null) return []
+    const q = slashQuery.toLowerCase()
+    const internalItems: SuggestionItem[] = SLASH_COMMAND_LIST
+      .filter((cmd) => !q || cmd.name.startsWith(q))
+      .map((cmd) => ({
+        type: 'slash' as const,
+        id: `internal:${cmd.name}`,
+        display: `/${cmd.name}`,
+        token: `/${cmd.name}`,
+        name: cmd.name,
+        description: cmd.description,
+        section: 'internal' as const,
+      }))
+    const applicationItems: SuggestionItem[] = visibleApplicationCommands
+      .filter((cmd) => !q || cmd.name.toLowerCase().startsWith(q))
+      .map((cmd) => ({
+        type: 'slash' as const,
+        id: `application:${String(cmd.id)}`,
+        display: `/${cmd.name}`,
+        token: `/${cmd.name}`,
+        name: cmd.name,
+        description: cmd.description || cmd.bot_name || '',
+        section: 'application' as const,
+        applicationCommand: cmd,
+      }))
+    return [...internalItems, ...applicationItems].slice(0, 25)
+  }, [slashQuery, visibleApplicationCommands])
+
+  const activeSuggestions = slashQuery === null ? suggestions : slashSuggestions
+  const commandOptions = useMemo(
+    () => visibleCommandOptions(selectedApplicationCommand?.options ?? []),
+    [selectedApplicationCommand?.options],
+  )
+  const activeCommandOption = commandOptions.find((option) => option.name === activeCommandOptionName) ?? commandOptions[0]
+  const requiredCommandOptions = useMemo(
+    () => commandOptions.filter((option) => option.required),
+    [commandOptions],
+  )
+  const filledCommandOptionNames = useMemo(() => {
+    const names = new Set<string>()
+    for (const [name, value] of Object.entries(commandOptionDrafts)) {
+      if (value.trim() !== '') names.add(name)
+    }
+    return names
+  }, [commandOptionDrafts])
+  const visibleOptionRows = useMemo(() => {
+    const names = new Set<string>()
+    const rows: ApplicationCommandOption[] = []
+    for (const option of commandOptions) {
+      if (option.required || filledCommandOptionNames.has(option.name) || option.name === activeCommandOption?.name) {
+        if (!names.has(option.name)) {
+          names.add(option.name)
+          rows.push(option)
+        }
+      }
+    }
+    return rows
+  }, [activeCommandOption?.name, commandOptions, filledCommandOptionNames])
+  const hiddenOptionalOptions = useMemo(
+    () => commandOptions.filter((option) => !option.required && !visibleOptionRows.some((row) => row.name === option.name)),
+    [commandOptions, visibleOptionRows],
+  )
+
   function canViewChannel(ch: DtoChannel): boolean {
     return permissions.canViewChannel(ch)
   }
@@ -349,6 +513,10 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
   }
 
   const focusEditor = useCallback(() => {
+    if (selectedApplicationCommand) {
+      commandOptionInputRef.current?.focus()
+      return
+    }
     const el = editorRef.current
     if (!el || disabled) return
 
@@ -362,7 +530,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     range.collapse(false)
     selection.removeAllRanges()
     selection.addRange(range)
-  }, [disabled])
+  }, [disabled, selectedApplicationCommand])
 
   function handleComposerMouseDown(e: MouseEvent<HTMLDivElement>) {
     const target = e.target as HTMLElement
@@ -374,7 +542,11 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     }
 
     e.preventDefault()
-    focusEditor()
+    if (selectedApplicationCommand) {
+      commandOptionInputRef.current?.focus()
+    } else {
+      focusEditor()
+    }
   }
 
   const insertMentionAtEnd = useCallback((userId: string, name: string) => {
@@ -413,6 +585,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     function onPointerDown(e: PointerEvent) {
       if (!containerRef.current?.contains(e.target as Node)) {
         setSuggestions([])
+        setSlashQuery(null)
       }
     }
     document.addEventListener('pointerdown', onPointerDown)
@@ -427,21 +600,13 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     }
   }, [])
 
-  function computeSlashSuggestions(query: string) {
-    const q = query.toLowerCase()
-    const items: SuggestionItem[] = SLASH_COMMAND_LIST
-      .filter((cmd) => !q || cmd.name.startsWith(q))
-      .map((cmd) => ({
-        type: 'slash' as const,
-        id: cmd.name,
-        display: `/${cmd.name}`,
-        token: `/${cmd.name}`,
-        name: cmd.name,
-        description: cmd.description,
-      }))
-    setSuggestions(items)
-    setActiveIdx(0)
-  }
+  useEffect(() => {
+    if (selectedApplicationCommand) {
+      commandOptionInputRef.current?.focus()
+    } else {
+      editorRef.current?.classList.add('is-empty')
+    }
+  }, [activeCommandOptionName, selectedApplicationCommand])
 
   function computeSuggestions(q: { trigger: '@' | '#' | ':'; query: string }) {
     const query = q.query.toLowerCase()
@@ -582,15 +747,107 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     setActiveIdx(0)
   }
 
+  function clearEditor() {
+    const el = editorRef.current
+    if (!el) return
+    while (el.firstChild) {
+      el.removeChild(el.firstChild)
+    }
+    el.classList.add('is-empty')
+  }
+
+  function resetApplicationCommandMode() {
+    setSelectedApplicationCommand(null)
+    setCommandOptionDrafts({})
+    setActiveCommandOptionName(null)
+  }
+
+  function startApplicationCommandMode(command: ApplicationCommand) {
+    clearEditor()
+    const options = visibleCommandOptions(command.options ?? [])
+    const firstOption = options.find((option) => option.required) ?? options[0] ?? null
+    setSelectedApplicationCommand(command)
+    setCommandOptionDrafts({})
+    setActiveCommandOptionName(firstOption?.name ?? null)
+    setSuggestions([])
+    setSlashQuery(null)
+  }
+
+  function updateCommandOption(optionName: string, value: string) {
+    setCommandOptionDrafts((drafts) => ({ ...drafts, [optionName]: value }))
+  }
+
+  function selectNextCommandOption(direction: 1 | -1 = 1) {
+    if (commandOptions.length === 0) return
+    const currentIndex = activeCommandOption
+      ? commandOptions.findIndex((option) => option.name === activeCommandOption.name)
+      : -1
+    const nextIndex = currentIndex < 0
+      ? 0
+      : (currentIndex + direction + commandOptions.length) % commandOptions.length
+    setActiveCommandOptionName(commandOptions[nextIndex]?.name ?? null)
+  }
+
+  function commandOptionsPayload(): InteractionOptionValue[] | null {
+    const missing = requiredCommandOptions.find((option) => !commandOptionDrafts[option.name]?.trim())
+    if (missing) {
+      setActiveCommandOptionName(missing.name)
+      return null
+    }
+    const payload: InteractionOptionValue[] = []
+    for (const option of commandOptions) {
+      const rawValue = commandOptionDrafts[option.name]
+      if (!rawValue?.trim()) continue
+      payload.push({
+        name: option.name,
+        type: option.type,
+        value: coerceOptionValue(option, rawValue),
+      })
+    }
+    return payload
+  }
+
+  function submitApplicationCommand() {
+    if (!selectedApplicationCommand) return
+    const options = commandOptionsPayload()
+    if (!options) return
+    onApplicationCommand?.(selectedApplicationCommand, options)
+    resetApplicationCommandMode()
+    clearEditor()
+  }
+
+  function handleCommandOptionKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
+    if (e.key === 'Escape') {
+      e.preventDefault()
+      resetApplicationCommandMode()
+      clearEditor()
+      window.setTimeout(() => editorRef.current?.focus(), 0)
+      return
+    }
+    if (e.key === 'Tab') {
+      e.preventDefault()
+      selectNextCommandOption(e.shiftKey ? -1 : 1)
+      return
+    }
+    if (e.key === 'Enter' && !e.shiftKey) {
+      e.preventDefault()
+      submitApplicationCommand()
+    }
+  }
+
   function selectSuggestion(item: SuggestionItem) {
     const el = editorRef.current
     if (!el) return
     el.focus()
     if (item.type === 'slash') {
-      // Clear the editor and fire onSend immediately — MessageInput.send() expands the command
-      while (el.firstChild) el.removeChild(el.firstChild)
-      el.classList.add('is-empty')
       setSuggestions([])
+      setSlashQuery(null)
+      if (item.section === 'application' && item.applicationCommand) {
+        startApplicationCommandMode(item.applicationCommand)
+        return
+      }
+      resetApplicationCommandMode()
+      clearEditor()
       onSend(`/${item.name}`)
       return
     }
@@ -611,6 +868,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
 
   function handleInput() {
     if (disabled) return
+    if (selectedApplicationCommand) return
     const el = editorRef.current
     if (!el) return
 
@@ -620,8 +878,10 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     
     const slashQuery = getSlashQuery(el)
     if (slashQuery !== null) {
-      computeSlashSuggestions(slashQuery)
+      setSlashQuery(slashQuery)
+      setActiveIdx(0)
     } else {
+      setSlashQuery(null)
       const q = getMentionQuery(el)
       if (q) {
         computeSuggestions(q)
@@ -633,6 +893,10 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
   }
 
   function handleSend() {
+    if (selectedApplicationCommand) {
+      submitApplicationCommand()
+      return
+    }
     const el = editorRef.current
     if (!el) return
     const content = serialize(el).trim()
@@ -643,6 +907,8 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     }
     el.classList.add('is-empty')
     setSuggestions([])
+    setSlashQuery(null)
+    resetApplicationCommandMode()
   }
 
   function handleKeyDown(e: React.KeyboardEvent<HTMLDivElement>) {
@@ -652,10 +918,10 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     }
 
     // Suggestion navigation
-    if (suggestions.length > 0) {
+    if (activeSuggestions.length > 0) {
       if (e.key === 'ArrowDown') {
         e.preventDefault()
-        setActiveIdx((i) => Math.min(i + 1, suggestions.length - 1))
+        setActiveIdx((i) => Math.min(i + 1, activeSuggestions.length - 1))
         return
       }
       if (e.key === 'ArrowUp') {
@@ -665,7 +931,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
       }
       if ((e.key === 'Enter' && !e.shiftKey) || e.key === 'Tab') {
         e.preventDefault()
-        const item = suggestions[activeIdx]
+        const item = activeSuggestions[activeIdx]
         if (item) selectSuggestion(item)
         return
       }
@@ -846,34 +1112,41 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
       onDrop={handleDrop}
     >
       {/* Suggestions popup — sits above the input */}
-      {!disabled && suggestions.length > 0 && (
+      {!disabled && activeSuggestions.length > 0 && (
         <div className="absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-white/[0.1] bg-popover shadow-lg">
           <div className="px-2 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wide border-b border-border">
-            {suggestions[0]?.type === 'slash'
+            {activeSuggestions[0]?.type === 'slash'
               ? t('chat.commands', 'Commands')
-              : suggestions[0]?.type === 'channel'
+              : activeSuggestions[0]?.type === 'channel'
                 ? t('chat.channels')
-                : suggestions[0]?.type === 'emoji'
+                : activeSuggestions[0]?.type === 'emoji'
                   ? 'Emoji'
                   : t('chat.membersAndRoles')}
           </div>
-          {suggestions.map((item, i) => (
-            <button
-              key={`${item.type}-${item.id}`}
-              type="button"
-              onMouseDown={(e) => {
-                // prevent blur before click registers
-                e.preventDefault()
-                selectSuggestion(item)
-              }}
-              className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors ${i === activeIdx
-                ? 'bg-accent text-accent-foreground'
-                : 'text-foreground hover:bg-accent/50'
-                }`}
-            >
+          {activeSuggestions.map((item, i) => (
+            <Fragment key={`${item.type}-${item.id}`}>
+              {item.type === 'slash' && (i === 0 || activeSuggestions[i - 1]?.section !== item.section) && (
+                <div className="border-b border-border/70 px-3 py-1 text-[11px] font-semibold uppercase text-muted-foreground">
+                  {item.section === 'application'
+                    ? t('chat.applicationCommands', 'Application commands')
+                    : t('chat.internalCommands', 'Internal commands')}
+                </div>
+              )}
+              <button
+                type="button"
+                onMouseDown={(e) => {
+                  // prevent blur before click registers
+                  e.preventDefault()
+                  selectSuggestion(item)
+                }}
+                className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors ${i === activeIdx
+                  ? 'bg-accent text-accent-foreground'
+                  : 'text-foreground hover:bg-accent/50'
+                  }`}
+              >
               {item.type === 'slash' && (
                 <div className="w-6 h-6 rounded bg-muted shrink-0 flex items-center justify-center text-[13px] font-bold text-muted-foreground">
-                  /
+                  {item.section === 'application' ? <Bot className="h-4 w-4" /> : '/'}
                 </div>
               )}
               {item.type === 'emoji' && item.emojiId && (
@@ -911,13 +1184,17 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
               {item.type === 'slash' && item.description && (
                 <span className="ml-auto text-xs text-muted-foreground shrink-0 pl-2">{item.description}</span>
               )}
+              {item.type === 'slash' && item.section === 'application' && item.applicationCommand?.bot_name && (
+                <span className="text-xs text-muted-foreground shrink-0">{item.applicationCommand.bot_name}</span>
+              )}
               {item.type === 'emoji' && item.serverName && (
                 <span className="ml-auto text-xs text-muted-foreground shrink-0 pl-2 truncate max-w-[120px]">{item.serverName}</span>
               )}
               {item.type === 'role' && (
                 <span className="ml-auto text-xs text-muted-foreground shrink-0">{t('chat.role')}</span>
               )}
-            </button>
+              </button>
+            </Fragment>
           ))}
         </div>
       )}
@@ -936,6 +1213,13 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
         {attachmentBar && (
           <div className="px-2 pt-2">
             {attachmentBar}
+          </div>
+        )}
+
+        {selectedApplicationCommand && activeCommandOption && (
+          <div className="flex items-center gap-2 border-b border-border/70 px-4 py-2 text-xs">
+            <span className="font-semibold text-foreground">{activeCommandOption.name}</span>
+            <span className="min-w-0 truncate text-muted-foreground">{activeCommandOption.description}</span>
           </div>
         )}
 
@@ -961,20 +1245,97 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
             </button>
           )}
 
-          <div
-            ref={editorRef}
-            contentEditable={!disabled}
-            suppressContentEditableWarning
-            onInput={handleInput}
-            onKeyDown={handleKeyDown}
-            onPaste={handlePaste}
-            aria-disabled={disabled}
-            data-placeholder={t('chat.messagePlaceholder', { name: channelName ?? channelId })}
-            className={cn(
-              'mention-editor flex-1 min-h-[28px] max-h-48 overflow-y-auto outline-none text-sm text-foreground leading-6 break-words',
-              disabled && 'cursor-not-allowed text-muted-foreground',
-            )}
-          />
+          {selectedApplicationCommand ? (
+            <div className="flex min-h-[28px] min-w-0 flex-1 flex-wrap items-center gap-1.5 text-sm">
+              {!activeCommandOption && (
+                <input
+                  ref={commandOptionInputRef}
+                  readOnly
+                  aria-label={`/${selectedApplicationCommand.name}`}
+                  onKeyDown={handleCommandOptionKeyDown}
+                  className="sr-only"
+                />
+              )}
+              <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
+                <Bot className="h-4 w-4" />
+              </div>
+              <span className="shrink-0 font-semibold text-foreground">/{selectedApplicationCommand.name}</span>
+              {visibleOptionRows.map((option) => {
+                const value = commandOptionDrafts[option.name] ?? ''
+                const isActive = option.name === activeCommandOption?.name
+                return (
+                  <div
+                    key={option.name}
+                    className={cn(
+                      'flex min-h-7 max-w-full items-center overflow-hidden rounded border bg-background/50 text-sm',
+                      isActive ? 'border-sky-500 ring-1 ring-sky-500/60' : 'border-border',
+                    )}
+                    onMouseDown={(e) => {
+                      e.preventDefault()
+                      setActiveCommandOptionName(option.name)
+                      window.setTimeout(() => commandOptionInputRef.current?.focus(), 0)
+                    }}
+                  >
+                    <button
+                      type="button"
+                      className="h-7 shrink-0 px-2 font-medium text-foreground"
+                      onClick={() => setActiveCommandOptionName(option.name)}
+                    >
+                      {option.name}
+                    </button>
+                    {(isActive || value) && (
+                      <input
+                        ref={isActive ? commandOptionInputRef : undefined}
+                        value={value}
+                        onChange={(e) => updateCommandOption(option.name, e.target.value)}
+                        onKeyDown={handleCommandOptionKeyDown}
+                        placeholder={optionPlaceholder(option)}
+                        className="h-7 min-w-[72px] flex-1 bg-muted/50 px-2 outline-none placeholder:text-muted-foreground"
+                      />
+                    )}
+                  </div>
+                )
+              })}
+              {hiddenOptionalOptions.length > 0 && (
+                <button
+                  type="button"
+                  onMouseDown={(e) => e.preventDefault()}
+                  onClick={() => setActiveCommandOptionName(hiddenOptionalOptions[0]?.name ?? null)}
+                  className="h-7 shrink-0 rounded border border-border px-2 text-sm text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+                >
+                  +{hiddenOptionalOptions.length} more
+                </button>
+              )}
+              <button
+                type="button"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => {
+                  resetApplicationCommandMode()
+                  clearEditor()
+                  window.setTimeout(() => editorRef.current?.focus(), 0)
+                }}
+                aria-label="Cancel command"
+                className="ml-auto flex h-7 w-7 shrink-0 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-accent hover:text-foreground"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+          ) : (
+            <div
+              ref={editorRef}
+              contentEditable={!disabled}
+              suppressContentEditableWarning
+              onInput={handleInput}
+              onKeyDown={handleKeyDown}
+              onPaste={handlePaste}
+              aria-disabled={disabled}
+              data-placeholder={t('chat.messagePlaceholder', { name: channelName ?? channelId })}
+              className={cn(
+                'mention-editor flex-1 min-h-[28px] max-h-48 overflow-y-auto outline-none text-sm text-foreground leading-6 break-words',
+                disabled && 'cursor-not-allowed text-muted-foreground',
+              )}
+            />
+          )}
 
           {/* GIF picker */}
           <button
