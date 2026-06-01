@@ -1,5 +1,5 @@
 import type { MouseEvent } from 'react'
-import { AlertCircle, Eye, Hash, Loader2, X } from 'lucide-react'
+import { AlertCircle, Eye, Component, Loader2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import BotBadge from '@/components/ui/BotBadge'
@@ -73,7 +73,7 @@ export default function ApplicationCommandUsageRow({
             {t('chat.usedApplicationCommand', { defaultValue: 'used' })}
           </span>
           <span className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-blue-500/18 px-1.5 py-0.5 text-xs font-semibold text-blue-300">
-            <Hash className="h-3 w-3 shrink-0" />
+            <Component className="h-3 w-3 shrink-0" />
             <span className="truncate">{interaction.commandName}</span>
           </span>
         </div>

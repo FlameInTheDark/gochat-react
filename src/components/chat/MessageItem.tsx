@@ -8,6 +8,7 @@ import {
   Ban,
   CornerUpRight,
   Copy,
+  Component,
   Hash,
   MessageSquare,
   MoreHorizontal,
@@ -1104,7 +1105,7 @@ export default function MessageItem({
                 </button>
                 <span>{t('chat.usedApplicationCommand', { defaultValue: 'used' })}</span>
                 <span className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-blue-500/18 px-1.5 py-0.5 text-xs font-semibold text-blue-300">
-                  <Hash className="h-3 w-3 shrink-0" />
+                  <Component className="h-3 w-3 shrink-0" />
                   <span className="truncate">{interactionCommandName}</span>
                 </span>
               </div>
