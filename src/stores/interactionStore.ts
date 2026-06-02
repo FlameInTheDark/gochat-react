@@ -32,6 +32,7 @@ export interface PendingInteraction {
   commandId: string
   commandName: string
   applicationId: string
+  applicationUserId?: string | null
   applicationName: string
   applicationIcon?: string | null
   userId: string
@@ -111,6 +112,7 @@ export function createPendingInteraction(params: {
     commandId: String(params.command.id),
     commandName: params.command.name,
     applicationId: String(params.command.application_id),
+    applicationUserId: params.command.bot_id != null ? String(params.command.bot_id) : String(params.command.application_id),
     applicationName: params.command.bot_name?.trim() || `Application ${params.command.application_id}`,
     applicationIcon: params.command.application_icon ?? null,
     userId: params.userId,

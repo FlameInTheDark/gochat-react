@@ -1,3 +1,4 @@
+import type { MouseEvent } from 'react'
 import { AlertCircle, Eye, Loader2, X } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
@@ -32,6 +33,14 @@ export default function ApplicationCommandUsageRow({
   const isEphemeral = interaction.status === 'ephemeral'
   const isFailed = interaction.status === 'failed'
   const isWaiting = !isEphemeral && !isFailed
+  const applicationUserId = interaction.applicationUserId ?? interaction.applicationId
+  const canOpenApplication = Boolean(applicationUserId && resolver?.onUserClick)
+
+  function handleApplicationClick(event: MouseEvent<HTMLElement>) {
+    event.stopPropagation()
+    if (!applicationUserId) return
+    resolver?.onUserClick?.(applicationUserId, event.clientX, event.clientY)
+  }
 
   return (
     <div className="px-4">
@@ -44,20 +53,47 @@ export default function ApplicationCommandUsageRow({
         <ApplicationCommandUsageHeader
           userId={interaction.userId}
           userName={interaction.userName}
+          userAvatarUrl={interaction.userAvatarUrl}
           commandName={interaction.commandName}
           resolver={resolver}
         />
 
         <div className="mt-1 flex items-start gap-3">
-          <Avatar className="h-9 w-9 shrink-0">
-            <AvatarImage src={interaction.applicationIcon ?? undefined} alt={interaction.applicationName} className="object-cover" />
-            <AvatarFallback className="text-xs">{initials(interaction.applicationName)}</AvatarFallback>
-          </Avatar>
+          {canOpenApplication ? (
+            <button
+              type="button"
+              onClick={handleApplicationClick}
+              data-message-interactive="true"
+              className="mt-0.5 shrink-0 rounded-full focus:outline-none"
+              tabIndex={-1}
+            >
+              <Avatar className="h-9 w-9">
+                <AvatarImage src={interaction.applicationIcon ?? undefined} alt={interaction.applicationName} className="object-cover" />
+                <AvatarFallback className="text-xs">{initials(interaction.applicationName)}</AvatarFallback>
+              </Avatar>
+            </button>
+          ) : (
+            <Avatar className="mt-0.5 h-9 w-9 shrink-0">
+              <AvatarImage src={interaction.applicationIcon ?? undefined} alt={interaction.applicationName} className="object-cover" />
+              <AvatarFallback className="text-xs">{initials(interaction.applicationName)}</AvatarFallback>
+            </Avatar>
+          )}
           <div className="min-w-0 flex-1">
             <div className="flex min-w-0 items-baseline gap-2">
-              <span className="min-w-0 truncate text-sm font-semibold text-amber-400">
-                {interaction.applicationName}
-              </span>
+              {canOpenApplication ? (
+                <button
+                  type="button"
+                  onClick={handleApplicationClick}
+                  data-message-interactive="true"
+                  className="min-w-0 truncate text-sm font-semibold text-foreground hover:underline"
+                >
+                  {interaction.applicationName}
+                </button>
+              ) : (
+                <span className="min-w-0 truncate text-sm font-semibold text-foreground">
+                  {interaction.applicationName}
+                </span>
+              )}
               <BotBadge />
               <span className="shrink-0 text-xs text-muted-foreground tabular-nums">{timestamp}</span>
             </div>

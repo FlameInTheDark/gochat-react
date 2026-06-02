@@ -373,12 +373,22 @@ export default function MessageItem({
   const isPendingMessage = deliveryState != null
   const interactionUserId = message.interaction?.user_id != null ? String(message.interaction.user_id) : null
   const interactionCommandName = message.interaction?.command_name?.trim() || null
+  const interactionMember = useMemo(
+    () => interactionUserId
+      ? members.find((m) => String(m.user?.id) === interactionUserId)
+      : undefined,
+    [interactionUserId, members],
+  )
   const interactionUserName = interactionUserId
     ? resolver?.user?.(interactionUserId)
-      ?? members.find((m) => String(m.user?.id) === interactionUserId)?.username
-      ?? members.find((m) => String(m.user?.id) === interactionUserId)?.user?.name
+      ?? interactionMember?.username
+      ?? interactionMember?.user?.name
       ?? `User ${interactionUserId}`
     : null
+  const interactionUserRoleColor = useMemo(
+    () => getTopRoleColor(interactionMember?.roles, roles),
+    [interactionMember?.roles, roles],
+  )
   const showInteractionUsage = interactionUserId != null && interactionCommandName != null
   const isInformationalMessage =
     message.type === JOIN_MESSAGE_TYPE ||
@@ -1079,6 +1089,8 @@ export default function MessageItem({
               <ApplicationCommandUsageHeader
                 userId={interactionUserId}
                 userName={interactionUserName ?? t('common.unknown')}
+                userAvatarUrl={interactionMember?.user?.avatar?.url}
+                userRoleColor={interactionUserRoleColor}
                 commandName={interactionCommandName}
                 resolver={resolver}
               />

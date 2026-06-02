@@ -14,6 +14,7 @@ import { hasDMCallParticipants, normalizeDMCall, type RawDMCallSummary } from '@
 import i18n from '@/i18n'
 import type { ModelUserSettingsData, UserUserSettingsResponse } from '@/client'
 import { mergeGuildListPreservingAssets, mergeGuildPreservingAssets, mergeUserPreservingAssets } from '@/lib/entityMerge'
+import { useGatewayConnectionStore } from '@/stores/gatewayConnectionStore'
 
 const VALID_STATUSES = new Set<string>(['online', 'idle', 'dnd', 'offline'])
 
@@ -108,6 +109,7 @@ function applySavedPresenceStatus(
 
 export function useWebSocket() {
   const token = useAuthStore((s) => s.token)
+  const gatewayReady = useGatewayConnectionStore((s) => s.ready)
   const queryClient = useQueryClient()
   const setManualStatus = usePresenceStore((s) => s.setManualStatus)
   const setSessionStatus = usePresenceStore((s) => s.setSessionStatus)
@@ -118,7 +120,7 @@ export function useWebSocket() {
   const { data: guilds } = useQuery({
     queryKey: ['guilds'],
     queryFn: () => userApi.userMeGuildsGet().then((r) => r.data ?? []),
-    enabled: !!token,
+    enabled: !!token && gatewayReady,
   })
 
   // Keep a stable ref to guilds so the token effect can read the latest value

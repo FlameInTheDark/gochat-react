@@ -127,4 +127,30 @@ describe('wsService presence', () => {
       },
     })
   })
+
+  it('marks the gateway ready only after the ready bootstrap event', async () => {
+    const { socket } = await connectService()
+    const { useGatewayConnectionStore } = await import('@/stores/gatewayConnectionStore')
+
+    expect(useGatewayConnectionStore.getState().status).toBe('authenticated')
+    expect(useGatewayConnectionStore.getState().ready).toBe(false)
+
+    socket.emit('message', {
+      data: JSON.stringify({
+        op: 0,
+        t: 1,
+        d: {
+          guilds: [],
+          session: {
+            session_id: 'session-1',
+            connection_id: 'connection-1',
+            generation: 1,
+          },
+        },
+      }),
+    })
+
+    expect(useGatewayConnectionStore.getState().status).toBe('ready')
+    expect(useGatewayConnectionStore.getState().ready).toBe(true)
+  })
 })
