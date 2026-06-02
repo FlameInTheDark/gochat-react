@@ -29,6 +29,7 @@ export interface ApplicationCommandOption {
 export interface ApplicationCommand {
   id: Snowflake;
   application_id: Snowflake;
+  bot_id?: Snowflake;
   guild_id?: Snowflake | null;
   version?: Snowflake;
   type: ApplicationCommandType;
@@ -102,6 +103,7 @@ export const applicationCommandsApi = {
         const application = applicationById.get(String(command.application_id));
         return {
           ...command,
+          bot_id: command.bot_id ?? application?.bot_id,
           bot_name: command.bot_name ?? application?.name,
           application_icon: application?.icon ?? null,
         };

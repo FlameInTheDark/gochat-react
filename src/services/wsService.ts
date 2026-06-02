@@ -12,6 +12,7 @@ import { useDMCallStore } from '@/stores/dmCallStore'
 import { hasDMCallParticipants } from './dmCallApi'
 import { useEmojiStore } from '@/stores/emojiStore'
 import { useInteractionStore, type InteractionStatusEvent } from '@/stores/interactionStore'
+import { useGatewayConnectionStore } from '@/stores/gatewayConnectionStore'
 import { playMentionSound } from '@/lib/sounds'
 import { refreshAuthToken } from '@/lib/authRefresh'
 import { ChannelType, type DtoChannel, type DtoMessage, type DtoMessageReaction } from '@/types'
@@ -304,6 +305,7 @@ function syncChannelSubscriptions() {
 
 function scheduleReconnect() {
   if (intentionalClose || !currentToken) return
+  useGatewayConnectionStore.getState().setStatus('reconnecting')
   clearReconnectTimer()
   reconnectTimer = setTimeout(() => {
     reconnectTimer = null
@@ -333,6 +335,7 @@ function resetReconnectDelay() {
  */
 async function refreshTokenAndReconnect() {
   if (intentionalClose || !currentToken || isRefreshingToken) return
+  useGatewayConnectionStore.getState().setStatus('reconnecting')
   isRefreshingToken = true
   try {
     await refreshAuthToken({ openModalOnFailure: true })
@@ -622,6 +625,7 @@ function handleMessage(event: MessageEvent) {
   // the client's auth token.  Save the session_id for reconnect use.
   if (op === 1) {
     authSucceeded = true   // auth confirmed — onClose will use normal backoff if it fires
+    useGatewayConnectionStore.getState().setStatus('authenticated')
     resetReconnectDelay()
     const hello = d as WsHelloData | undefined
     // Persist session_id so we can pass it as heartbeat_session_id on reconnect,
@@ -651,6 +655,7 @@ function handleMessage(event: MessageEvent) {
       window.dispatchEvent(new CustomEvent('ws:gateway_ready', { detail: ready }))
     }
     resubscribe()
+    useGatewayConnectionStore.getState().markReady()
     return
   }
 
@@ -1372,6 +1377,7 @@ function createSocket(token: string) {
   authSucceeded = false
   socketOpenTime = null
   lastPresenceSignature = ''
+  useGatewayConnectionStore.getState().setStatus('connecting')
 
   // Close any existing socket without triggering the reconnect path
   if (socket) {
@@ -1385,6 +1391,7 @@ function createSocket(token: string) {
   socket.addEventListener('message', handleMessage)
   socket.addEventListener('close', onClose)
   socket.addEventListener('open', () => {
+    useGatewayConnectionStore.getState().setStatus('authenticating')
     socketOpenTime = Date.now()
     const helloData: Record<string, unknown> = {
       token,
@@ -1410,8 +1417,16 @@ function onClose() {
   const openTime = socketOpenTime
   socketOpenTime = null
 
-  if (intentionalClose) return
-  if (isNetworkOffline) return  // 'online' event will trigger reconnect
+  if (intentionalClose) {
+    useGatewayConnectionStore.getState().reset()
+    return
+  }
+  if (isNetworkOffline) {
+    useGatewayConnectionStore.getState().setStatus('offline')
+    return  // 'online' event will trigger reconnect
+  }
+
+  useGatewayConnectionStore.getState().setStatus('disconnected')
 
   if (!authSucceeded) {
     // Socket closed before op:1 was received.
@@ -1440,6 +1455,7 @@ if (typeof window !== 'undefined') {
   // Network went away — stop burning the reconnect backoff budget
   window.addEventListener('offline', () => {
     isNetworkOffline = true
+    useGatewayConnectionStore.getState().setStatus('offline')
     clearReconnectTimer()
     clearHeartbeat()
     // Leave a live socket alone; it will close on its own and onClose will bail
@@ -1450,6 +1466,7 @@ if (typeof window !== 'undefined') {
   window.addEventListener('online', () => {
     isNetworkOffline = false
     if (!intentionalClose && currentToken && socket?.readyState !== WebSocket.OPEN) {
+      useGatewayConnectionStore.getState().setStatus('reconnecting')
       clearReconnectTimer()
       reconnectDelay = 1_000
       void refreshTokenAndReconnect()
@@ -1465,6 +1482,7 @@ if (typeof window !== 'undefined') {
       currentToken &&
       socket?.readyState !== WebSocket.OPEN
     ) {
+      useGatewayConnectionStore.getState().setStatus('reconnecting')
       clearReconnectTimer()
       reconnectDelay = 1_000
       void refreshTokenAndReconnect()
@@ -1473,6 +1491,7 @@ if (typeof window !== 'undefined') {
 
   window.addEventListener('auth:refresh-restored', () => {
     if (!intentionalClose && currentToken && socket?.readyState !== WebSocket.OPEN) {
+      useGatewayConnectionStore.getState().setStatus('reconnecting')
       clearReconnectTimer()
       reconnectDelay = 1_000
       scheduleReconnect()
@@ -1655,6 +1674,7 @@ export function subscribe(guildIds: string[], channelIds: string[]) {
 
 export function disconnect() {
   intentionalClose = true
+  useGatewayConnectionStore.getState().reset()
   currentToken = null
   currentSessionId = null
   currentConnectionId = null
