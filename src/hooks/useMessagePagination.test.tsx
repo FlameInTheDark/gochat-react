@@ -22,7 +22,7 @@ function HookProbe({
   channelId: string
   channelLastMessageId?: string
 }) {
-  const { rows, isLoadingInitial, mode, loadOlder } = useMessagePagination(
+  const { rows, isLoadingInitial, mode, loadOlder, loadNewer } = useMessagePagination(
     channelId,
     undefined,
     channelLastMessageId,
@@ -34,6 +34,9 @@ function HookProbe({
       <div data-testid="mode">{mode}</div>
       <button type="button" onClick={loadOlder}>
         load older
+      </button>
+      <button type="button" onClick={loadNewer}>
+        load newer
       </button>
       <div data-testid="rows">
         {rows.map((row) => (
@@ -288,6 +291,111 @@ describe('useMessagePagination', () => {
       expect(screen.getByTestId('loading')).toHaveTextContent('false')
       expect(screen.getByTestId('mode')).toHaveTextContent('live-tail')
       expect(rows).toContain('message:message:200:Current')
+      expect(rows).not.toContain('gap:gap:newer-edge')
+    })
+  })
+
+  it('does not recreate a newer gap forever when the cached latest message was deleted', async () => {
+    const olderMessage = buildMessage({
+      id: '100',
+      content: 'Older',
+      position: 1,
+    })
+    const readMessage = buildMessage({
+      id: '200',
+      content: 'Read',
+      position: 2,
+    })
+    const deletedLatestMessage = buildMessage({
+      id: '500',
+      content: 'Deleted latest',
+      position: 5,
+    })
+
+    useReadStateStore.setState({
+      readStates: { 'channel-1': '200' },
+      lastMessages: { 'channel-1': '500' },
+    })
+    messageChannelChannelIdGetMock.mockImplementation((request: {
+      direction?: string
+    }) => {
+      if (request.direction === 'around') {
+        return Promise.resolve({ data: [olderMessage, readMessage] })
+      }
+      if (request.direction === 'after') {
+        return Promise.resolve({ data: [readMessage] })
+      }
+
+      return Promise.resolve({ data: [deletedLatestMessage] })
+    })
+
+    render(<HookProbe channelId="channel-1" />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false')
+      expect(screen.getByTestId('mode')).toHaveTextContent('history-browse')
+      expect(screen.getByTestId('rows').textContent).toContain('gap:gap:newer-edge')
+    })
+
+    act(() => {
+      screen.getByRole('button', { name: 'load newer' }).click()
+    })
+
+    await waitFor(() => {
+      const rows = screen.getByTestId('rows').textContent
+      expect(rows).toContain('message:message:200:Read')
+      expect(rows).not.toContain('gap:gap:newer-edge')
+    })
+  })
+
+  it('keeps the current window stable when a loaded latest message is deleted', async () => {
+    const olderMessage = buildMessage({
+      id: '100',
+      content: 'Older',
+      position: 1,
+    })
+    const readMessage = buildMessage({
+      id: '200',
+      content: 'Read',
+      position: 2,
+    })
+    const latestMessage = buildMessage({
+      id: '500',
+      content: 'Latest',
+      position: 5,
+    })
+
+    useReadStateStore.setState({
+      readStates: { 'channel-1': '200' },
+      lastMessages: { 'channel-1': '500' },
+    })
+    messageChannelChannelIdGetMock.mockImplementation((request: {
+      direction?: string
+    }) => {
+      if (request.direction === 'around') {
+        return Promise.resolve({ data: [olderMessage, readMessage, latestMessage] })
+      }
+
+      return Promise.resolve({ data: [latestMessage] })
+    })
+
+    render(<HookProbe channelId="channel-1" />)
+
+    await waitFor(() => {
+      expect(screen.getByTestId('loading')).toHaveTextContent('false')
+      expect(screen.getByTestId('mode')).toHaveTextContent('history-browse')
+      expect(screen.getByTestId('rows').textContent).toContain('message:message:500:Latest')
+      expect(screen.getByTestId('rows').textContent).not.toContain('gap:gap:newer-edge')
+    })
+
+    act(() => {
+      useMessageStore.getState().removeMessage('channel-1', '500')
+    })
+
+    await waitFor(() => {
+      const rows = screen.getByTestId('rows').textContent
+      expect(rows).toContain('message:message:200:Read')
+      expect(rows).not.toContain('message:message:500:Latest')
       expect(rows).not.toContain('gap:gap:newer-edge')
     })
   })
