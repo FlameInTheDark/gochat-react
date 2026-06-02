@@ -885,6 +885,61 @@ function replaceSegmentAt<T>(items: T[], index: number, nextItem: T): T[] {
   return nextItems
 }
 
+function stateContainsLoadedMessage(state: TimelineState, messageId: string): boolean {
+  return state.segments.some((segment) =>
+    segment.type === 'loaded' && segment.messageIds.includes(messageId),
+  )
+}
+
+function pruneMissingLoadedMessages(
+  state: TimelineState,
+  messageMap: Map<string, DtoMessage>,
+  options: {
+    dropNewerEdgeGaps: boolean
+    nextChannelMaxPosition?: number
+  },
+): TimelineState {
+  let changed = false
+  const materializedMessages = collectMaterializedMessages(state.segments, messageMap)
+  if (materializedMessages.length === 0) {
+    return state.segments.length === 0 && state.channelMaxPosition === undefined
+      ? state
+      : {
+          ...state,
+          mode: 'live-tail',
+          segments: [],
+          channelMaxPosition: undefined,
+        }
+  }
+
+  const nextSegments = state.segments.flatMap((segment): TimelineSegment[] => {
+    if (segment.type === 'loaded') {
+      const messageIds = segment.messageIds.filter((id) => messageMap.has(id))
+      if (messageIds.length !== segment.messageIds.length) {
+        changed = true
+      }
+      return messageIds.length > 0 ? [{ ...segment, messageIds }] : []
+    }
+    if (options.dropNewerEdgeGaps && segment.direction === 'newer' && segment.gapKind === 'newer-edge') {
+      changed = true
+      return []
+    }
+    return [segment]
+  })
+
+  if (state.channelMaxPosition !== options.nextChannelMaxPosition) {
+    changed = true
+  }
+
+  return changed
+    ? {
+        ...state,
+        channelMaxPosition: options.nextChannelMaxPosition,
+        segments: nextSegments,
+      }
+    : state
+}
+
 function takeNewestMessages(messages: DtoMessage[], limit: number): DtoMessage[] {
   return normalizeMessages(messages).slice(-limit)
 }
@@ -1090,10 +1145,14 @@ function applyGapBatchToState(
     previousLoadedIndex,
     buildLoadedSegment(previousMessages, 'loaded:newer-fill'),
   )
+  const nextChannelMaxPosition = reachedLatest && options.exhaustedByCount
+    ? newestPosition
+    : currentState.channelMaxPosition
 
   if (nextLoadedIndex < 0) {
     return {
       ...currentState,
+      channelMaxPosition: nextChannelMaxPosition,
       segments: reachedLatest
         ? nextSegments.filter((segment) => segment.key !== gap.key)
         : replaceSegmentAt(nextSegments, gapIndex, buildNewerEdgeGap(previousMessages, options.latestPosition)),
@@ -1121,6 +1180,7 @@ export function useMessagePagination(
   const [timelineState, setTimelineState] = useState<TimelineState | null>(null)
   const [timelineChannelId, setTimelineChannelId] = useState<string | null>(channelId ?? null)
   const [focusTargetRowKey, setFocusTargetRowKey] = useState<string | null>(null)
+  const [exhaustedLatestMessageId, setExhaustedLatestMessageId] = useState<string | undefined>()
 
   const applyTimelineSnapshot = useCallback((
     cid: string,
@@ -1154,7 +1214,11 @@ export function useMessagePagination(
     channelId ? s.lastMessages[channelId] : undefined,
   )
 
-  const knownLatestMessageId = maxSnowflake(channelLastMessageId, cachedLastMessageId)
+  const rawKnownLatestMessageId = maxSnowflake(channelLastMessageId, cachedLastMessageId)
+  const knownLatestMessageId = maxSnowflake(
+    channelLastMessageId !== exhaustedLatestMessageId ? channelLastMessageId : undefined,
+    cachedLastMessageId !== exhaustedLatestMessageId ? cachedLastMessageId : undefined,
+  )
 
   const activeTimelineState = timelineChannelId === channelId ? timelineState : null
   const activeFocusTargetRowKey = timelineChannelId === channelId ? focusTargetRowKey : null
@@ -1210,6 +1274,50 @@ export function useMessagePagination(
     if (!channelId || !channelLastMessageId) return
     updateLastMessage(channelId, channelLastMessageId)
   }, [channelId, channelLastMessageId, updateLastMessage])
+
+  useEffect(() => {
+    setExhaustedLatestMessageId(undefined)
+  }, [channelId])
+
+  useEffect(() => {
+    if (
+      exhaustedLatestMessageId != null &&
+      rawKnownLatestMessageId != null &&
+      compareSnowflakes(rawKnownLatestMessageId, exhaustedLatestMessageId) > 0
+    ) {
+      setExhaustedLatestMessageId(undefined)
+    }
+  }, [exhaustedLatestMessageId, rawKnownLatestMessageId])
+
+  useLayoutEffect(() => {
+    if (!channelId || !timelineState || rawKnownLatestMessageId == null) return
+
+    const messageMap = new Map(
+      messages
+        .filter((message) => message.id != null)
+        .map((message) => [String(message.id), message] as const),
+    )
+    if (
+      messageMap.has(rawKnownLatestMessageId) ||
+      !stateContainsLoadedMessage(timelineState, rawKnownLatestMessageId)
+    ) {
+      return
+    }
+
+    const materializedMessages = collectMaterializedMessages(timelineState.segments, messageMap)
+    const newestMessage = getNewestMessage(materializedMessages)
+    const nextLatestPosition = getBoundaryPosition(newestMessage)
+    setExhaustedLatestMessageId(rawKnownLatestMessageId)
+    if (newestMessage?.id != null) {
+      updateLastMessage(channelId, String(newestMessage.id))
+    }
+    setTimelineState((existing) => existing
+      ? pruneMissingLoadedMessages(existing, messageMap, {
+          dropNewerEdgeGaps: true,
+          nextChannelMaxPosition: nextLatestPosition,
+        })
+      : existing)
+  }, [channelId, messages, rawKnownLatestMessageId, timelineState, updateLastMessage])
 
   const loadLatestWindow = useCallback(async (cid: string, signal?: AbortSignal) => {
     const latestWindow = await fetchLatestWindow(cid, signal)
@@ -1721,11 +1829,25 @@ export function useMessagePagination(
         )
 
         setMessages(cid, nextStoreMessages)
+        const exhaustedByCount = (response.data ?? []).length < PAGE_SIZE
+        const loadedNewestMessage = getNewestMessage(nextStoreMessages)
+        const staleKnownLatestId = knownLatestMessageIdRef.current
+        if (
+          gap.direction === 'newer' &&
+          exhaustedByCount &&
+          staleKnownLatestId != null &&
+          loadedNewestMessage?.id != null &&
+          compareSnowflakes(loadedNewestMessage.id, staleKnownLatestId) < 0
+        ) {
+          setExhaustedLatestMessageId(staleKnownLatestId)
+          updateLastMessage(cid, String(loadedNewestMessage.id))
+        }
+
         setTimelineState((existing) => {
           if (!existing) return existing
 
           return applyGapBatchToState(existing, gapKey, batch, {
-            exhaustedByCount: (response.data ?? []).length < PAGE_SIZE,
+            exhaustedByCount,
             latestPosition: existing.channelMaxPosition,
             knownLatestId: knownLatestMessageIdRef.current,
             messageMap: nextMessageMap,
@@ -1756,7 +1878,7 @@ export function useMessagePagination(
           }
         }
       })
-  }, [setMessages])
+  }, [setMessages, updateLastMessage])
 
   const loadOlder = useCallback(() => {
     const firstOlderGap = timelineStateRef.current?.segments.find((segment) =>
