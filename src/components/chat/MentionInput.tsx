@@ -16,6 +16,7 @@ import { useEmojiStore } from '@/stores/emojiStore'
 import { emojiUrl } from '@/lib/emoji'
 import { allEmojis } from '@/lib/emojiData'
 import { useGuildPermissions } from '@/hooks/useGuildPermissions'
+import { Avatar, AvatarFallback, AvatarImage } from '@/components/ui/avatar'
 import {
   applicationCommandsApi,
   type ApplicationCommand,
@@ -39,9 +40,12 @@ interface SuggestionItem {
   description?: string // slash command result preview
   section?: 'internal' | 'application'
   applicationCommand?: ApplicationCommand
+  commandPath?: ApplicationCommandOption[]
+  optionPreview?: ApplicationCommandOption[]
 }
 
 type CommandOptionDrafts = Record<string, string>
+type CommandPath = ApplicationCommandOption[]
 
 // ── Slash commands ────────────────────────────────────────────────────────────
 
@@ -49,6 +53,8 @@ const SLASH_COMMAND_LIST: Array<{ name: string; description: string }> = [
   { name: 'tableflip', description: '(╯°□°)╯︵ ┻━┻' },
   { name: 'unflip', description: '┬─┬ノ( º _ ºノ)' },
 ]
+
+const maxSlashSuggestionRows = 50
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
 
@@ -289,6 +295,96 @@ function visibleCommandOptions(options: ApplicationCommandOption[]): Application
   return options.filter(isValueOption)
 }
 
+function commandPathText(command: ApplicationCommand, path: CommandPath = []): string {
+  return [command.name, ...path.map((option) => option.name)].join(' ')
+}
+
+function commandPathDescription(command: ApplicationCommand, path: CommandPath = []): string {
+  return path[path.length - 1]?.description || command.description || ''
+}
+
+function commandOptionsForPath(command: ApplicationCommand | null, path: CommandPath): ApplicationCommandOption[] {
+  if (!command) return []
+  const source = path[path.length - 1]?.options ?? command.options ?? []
+  return visibleCommandOptions(source)
+}
+
+function flattenApplicationCommand(command: ApplicationCommand): Array<{
+  path: CommandPath
+  label: string
+  description: string
+  options: ApplicationCommandOption[]
+}> {
+  const options = command.options ?? []
+  const subcommands = options.filter((option) => option.type === 1)
+  const groups = options.filter((option) => option.type === 2)
+  const rows: Array<{
+    path: CommandPath
+    label: string
+    description: string
+    options: ApplicationCommandOption[]
+  }> = []
+
+  for (const subcommand of subcommands) {
+    const path = [subcommand]
+    rows.push({
+      path,
+      label: commandPathText(command, path),
+      description: commandPathDescription(command, path),
+      options: commandOptionsForPath(command, path),
+    })
+  }
+
+  for (const group of groups) {
+    for (const subcommand of group.options?.filter((option) => option.type === 1) ?? []) {
+      const path = [group, subcommand]
+      rows.push({
+        path,
+        label: commandPathText(command, path),
+        description: commandPathDescription(command, path),
+        options: commandOptionsForPath(command, path),
+      })
+    }
+  }
+
+  if (rows.length > 0) return rows
+
+  return [{
+    path: [],
+    label: command.name,
+    description: command.description || '',
+    options: commandOptionsForPath(command, []),
+  }]
+}
+
+function wrapCommandOptionsForPath(path: CommandPath, options: InteractionOptionValue[]): InteractionOptionValue[] {
+  if (path.length === 0) return options
+  if (path.length === 1) {
+    return [{
+      name: path[0]!.name,
+      type: path[0]!.type,
+      options,
+    }]
+  }
+  return [{
+    name: path[0]!.name,
+    type: path[0]!.type,
+    options: [{
+      name: path[1]!.name,
+      type: path[1]!.type,
+      options,
+    }],
+  }]
+}
+
+function commandOptionPreviewLabel(option: ApplicationCommandOption): string {
+  return option.required ? option.name : `${option.name}?`
+}
+
+function fallbackInitial(name: string | undefined): string {
+  return name?.trim().charAt(0).toUpperCase() || '?'
+}
+
 // ── Component ─────────────────────────────────────────────────────────────────
 
 interface Props {
@@ -349,6 +445,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
   const [activeIdx, setActiveIdx] = useState(0)
   const [slashQuery, setSlashQuery] = useState<string | null>(null)
   const [selectedApplicationCommand, setSelectedApplicationCommand] = useState<ApplicationCommand | null>(null)
+  const [selectedCommandPath, setSelectedCommandPath] = useState<CommandPath>([])
   const [commandOptionDrafts, setCommandOptionDrafts] = useState<CommandOptionDrafts>({})
   const [activeCommandOptionName, setActiveCommandOptionName] = useState<string | null>(null)
   const [emojiOpen, setEmojiOpen] = useState(false)
@@ -442,25 +539,35 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
         section: 'internal' as const,
       }))
     const applicationItems: SuggestionItem[] = visibleApplicationCommands
-      .filter((cmd) => !q || cmd.name.toLowerCase().startsWith(q))
-      .map((cmd) => ({
+      .flatMap((cmd) => flattenApplicationCommand(cmd).map((row) => ({
         type: 'slash' as const,
-        id: `application:${String(cmd.id)}`,
-        display: `/${cmd.name}`,
-        token: `/${cmd.name}`,
-        name: cmd.name,
-        description: cmd.description || cmd.bot_name || '',
+        id: `application:${String(cmd.id)}:${row.label}`,
+        display: `/${row.label}`,
+        token: `/${row.label}`,
+        name: row.label,
+        description: row.description,
         section: 'application' as const,
         applicationCommand: cmd,
-      }))
-    return [...internalItems, ...applicationItems].slice(0, 25)
+        commandPath: row.path,
+        optionPreview: row.options,
+      })))
+      .filter((item) => {
+        if (!q) return true
+        const haystack = `${item.name} ${item.description ?? ''} ${item.applicationCommand?.bot_name ?? ''}`.toLowerCase()
+        return haystack.includes(q)
+      })
+    const maxApplicationItems = Math.max(0, maxSlashSuggestionRows - internalItems.length)
+    return [...applicationItems.slice(0, maxApplicationItems), ...internalItems]
   }, [slashQuery, visibleApplicationCommands])
 
   const activeSuggestions = slashQuery === null ? suggestions : slashSuggestions
   const commandOptions = useMemo(
-    () => visibleCommandOptions(selectedApplicationCommand?.options ?? []),
-    [selectedApplicationCommand?.options],
+    () => commandOptionsForPath(selectedApplicationCommand, selectedCommandPath),
+    [selectedApplicationCommand, selectedCommandPath],
   )
+  const selectedCommandDisplay = selectedApplicationCommand
+    ? commandPathText(selectedApplicationCommand, selectedCommandPath)
+    : ''
   const activeCommandOption = commandOptions.find((option) => option.name === activeCommandOptionName) ?? commandOptions[0]
   const requiredCommandOptions = useMemo(
     () => commandOptions.filter((option) => option.required),
@@ -758,15 +865,17 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
 
   function resetApplicationCommandMode() {
     setSelectedApplicationCommand(null)
+    setSelectedCommandPath([])
     setCommandOptionDrafts({})
     setActiveCommandOptionName(null)
   }
 
-  function startApplicationCommandMode(command: ApplicationCommand) {
+  function startApplicationCommandMode(command: ApplicationCommand, path: CommandPath = []) {
     clearEditor()
-    const options = visibleCommandOptions(command.options ?? [])
+    const options = commandOptionsForPath(command, path)
     const firstOption = options.find((option) => option.required) ?? options[0] ?? null
     setSelectedApplicationCommand(command)
+    setSelectedCommandPath(path)
     setCommandOptionDrafts({})
     setActiveCommandOptionName(firstOption?.name ?? null)
     setSuggestions([])
@@ -804,7 +913,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
         value: coerceOptionValue(option, rawValue),
       })
     }
-    return payload
+    return wrapCommandOptionsForPath(selectedCommandPath, payload)
   }
 
   function submitApplicationCommand() {
@@ -843,7 +952,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
       setSuggestions([])
       setSlashQuery(null)
       if (item.section === 'application' && item.applicationCommand) {
-        startApplicationCommandMode(item.applicationCommand)
+        startApplicationCommandMode(item.applicationCommand, item.commandPath ?? [])
         return
       }
       resetApplicationCommandMode()
@@ -1113,89 +1222,176 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
     >
       {/* Suggestions popup — sits above the input */}
       {!disabled && activeSuggestions.length > 0 && (
-        <div className="absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-xl border border-white/[0.1] bg-popover shadow-lg">
-          <div className="px-2 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wide border-b border-border">
-            {activeSuggestions[0]?.type === 'slash'
-              ? t('chat.commands', 'Commands')
-              : activeSuggestions[0]?.type === 'channel'
-                ? t('chat.channels')
-                : activeSuggestions[0]?.type === 'emoji'
-                  ? 'Emoji'
-                  : t('chat.membersAndRoles')}
-          </div>
-          {activeSuggestions.map((item, i) => (
-            <Fragment key={`${item.type}-${item.id}`}>
-              {item.type === 'slash' && (i === 0 || activeSuggestions[i - 1]?.section !== item.section) && (
-                <div className="border-b border-border/70 px-3 py-1 text-[11px] font-semibold uppercase text-muted-foreground">
-                  {item.section === 'application'
-                    ? t('chat.applicationCommands', 'Application commands')
-                    : t('chat.internalCommands', 'Internal commands')}
-                </div>
-              )}
-              <button
-                type="button"
-                onMouseDown={(e) => {
-                  // prevent blur before click registers
-                  e.preventDefault()
-                  selectSuggestion(item)
-                }}
-                className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors ${i === activeIdx
-                  ? 'bg-accent text-accent-foreground'
-                  : 'text-foreground hover:bg-accent/50'
-                  }`}
-              >
-              {item.type === 'slash' && (
-                <div className="w-6 h-6 rounded bg-muted shrink-0 flex items-center justify-center text-[13px] font-bold text-muted-foreground">
-                  {item.section === 'application' ? <Bot className="h-4 w-4" /> : '/'}
-                </div>
-              )}
-              {item.type === 'emoji' && item.emojiId && (
-                <img
-                  src={emojiUrl(item.emojiId, 44)}
-                  alt={item.name}
-                  className="w-6 h-6 shrink-0 object-contain"
-                />
-              )}
-              {item.type === 'emoji' && item.unicodeEmoji && (
-                <span className="w-6 h-6 shrink-0 flex items-center justify-center text-xl leading-none">{item.unicodeEmoji}</span>
-              )}
-              {item.type === 'channel' && (
-                <Hash className="w-4 h-4 shrink-0 text-muted-foreground" />
-              )}
-              {item.type === 'special' && (
-                <div className="w-6 h-6 rounded-full bg-muted shrink-0 flex items-center justify-center text-[11px] font-semibold text-muted-foreground">
-                  @
-                </div>
-              )}
-              {item.type === 'user' && (
-                <div className="w-6 h-6 rounded-full bg-muted shrink-0 flex items-center justify-center text-[11px] font-semibold">
-                  {item.name.charAt(0).toUpperCase()}
-                </div>
-              )}
-              {item.type === 'role' && (
-                <Shield
-                  className="w-4 h-4 shrink-0"
-                  style={{ color: roleColor(item.color) ?? 'var(--muted-foreground)' }}
-                />
-              )}
-              <span className="font-medium truncate">
-                {item.type === 'slash' ? `/${item.name}` : item.name}
-              </span>
-              {item.type === 'slash' && item.description && (
-                <span className="ml-auto text-xs text-muted-foreground shrink-0 pl-2">{item.description}</span>
-              )}
-              {item.type === 'slash' && item.section === 'application' && item.applicationCommand?.bot_name && (
-                <span className="text-xs text-muted-foreground shrink-0">{item.applicationCommand.bot_name}</span>
-              )}
-              {item.type === 'emoji' && item.serverName && (
-                <span className="ml-auto text-xs text-muted-foreground shrink-0 pl-2 truncate max-w-[120px]">{item.serverName}</span>
-              )}
-              {item.type === 'role' && (
-                <span className="ml-auto text-xs text-muted-foreground shrink-0">{t('chat.role')}</span>
-              )}
-              </button>
-            </Fragment>
-          ))}
+        <div
+          className={cn(
+            'absolute bottom-full left-0 right-0 mb-2 overflow-hidden rounded-md border border-white/[0.1] bg-popover shadow-lg',
+            activeSuggestions[0]?.type === 'slash' && 'max-h-[420px] overflow-y-auto',
+          )}
+        >
+          {activeSuggestions[0]?.type === 'slash' ? (
+            <>
+              {activeSuggestions.map((item, i) => {
+                const previous = activeSuggestions[i - 1]
+                const appKey = item.section === 'application'
+                  ? String(item.applicationCommand?.application_id ?? item.applicationCommand?.id ?? item.id)
+                  : 'internal'
+                const previousAppKey = previous?.section === 'application'
+                  ? String(previous.applicationCommand?.application_id ?? previous.applicationCommand?.id ?? previous.id)
+                  : previous?.section
+                const showSectionHeader = i === 0 || item.section !== previous?.section || appKey !== previousAppKey
+                const appName = item.applicationCommand?.bot_name ?? t('chat.applicationCommands', 'Application commands')
+                const previewOptions = item.optionPreview ?? []
+                const requiredPreview = previewOptions.filter((option) => option.required)
+                const shownOptions = (requiredPreview.length > 0 ? requiredPreview : previewOptions).slice(0, 3)
+                const hiddenOptions = previewOptions.filter((option) => !shownOptions.some((shown) => shown.name === option.name))
+                const hiddenOptionsAreOptional = hiddenOptions.length > 0 && hiddenOptions.every((option) => !option.required)
+                const optionPreviewVisible = i === activeIdx
+
+                return (
+                  <Fragment key={`${item.type}-${item.id}`}>
+                    {showSectionHeader && (
+                      <div className={cn('flex items-center gap-3 px-4 pb-1 pt-3', i > 0 && 'border-t border-border/70')}>
+                        {item.section === 'application' ? (
+                          <Avatar className="h-5 w-5 rounded-md">
+                            <AvatarImage
+                              src={item.applicationCommand?.application_icon ?? undefined}
+                              alt={appName}
+                              className="object-cover"
+                            />
+                            <AvatarFallback className="rounded-md text-[10px]">
+                              {fallbackInitial(appName)}
+                            </AvatarFallback>
+                          </Avatar>
+                        ) : (
+                          <div className="flex h-5 w-5 shrink-0 items-center justify-center rounded bg-muted text-xs font-bold text-muted-foreground">
+                            /
+                          </div>
+                        )}
+                        <span className="min-w-0 truncate text-xs font-semibold text-muted-foreground">
+                          {item.section === 'application'
+                            ? appName
+                            : t('chat.internalCommands', 'Built-in commands')}
+                        </span>
+                      </div>
+                    )}
+                    <button
+                      type="button"
+                      onMouseDown={(e) => {
+                        // prevent blur before click registers
+                        e.preventDefault()
+                        selectSuggestion(item)
+                      }}
+                      className={cn(
+                        'group/command flex w-full items-start gap-3 px-4 py-2 text-left text-sm transition-colors',
+                        i === activeIdx ? 'bg-accent text-accent-foreground' : 'text-foreground hover:bg-accent/50',
+                      )}
+                    >
+                      <div className="w-5 shrink-0" />
+                      <div className="min-w-0 flex-1">
+                        <div className="flex min-w-0 items-center gap-2">
+                          <span className="shrink-0 font-semibold">/{item.name}</span>
+                          {previewOptions.length > 0 && (
+                            <div
+                              className={cn(
+                                'flex min-w-0 items-center gap-1 overflow-hidden opacity-0 transition-opacity group-hover/command:opacity-100',
+                                optionPreviewVisible && 'opacity-100',
+                              )}
+                            >
+                              {shownOptions.map((option) => (
+                                <span
+                                  key={option.name}
+                                  className="max-w-28 shrink-0 truncate rounded bg-black/45 px-1.5 py-0.5 text-[11px] font-medium text-foreground"
+                                >
+                                  {commandOptionPreviewLabel(option)}
+                                </span>
+                              ))}
+                              {hiddenOptions.length > 0 && (
+                                <span className="shrink-0 border-l border-border pl-2 text-xs text-muted-foreground">
+                                  +{hiddenOptions.length} {hiddenOptionsAreOptional ? 'optional' : 'more'}
+                                </span>
+                              )}
+                            </div>
+                          )}
+                          {item.section === 'application' && appName && (
+                            <span className="ml-auto hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                              {appName}
+                            </span>
+                          )}
+                        </div>
+                        {item.description && (
+                          <p className="mt-0.5 truncate text-xs text-muted-foreground">
+                            {item.description}
+                          </p>
+                        )}
+                      </div>
+                    </button>
+                  </Fragment>
+                )
+              })}
+            </>
+          ) : (
+            <>
+              <div className="border-b border-border px-2 py-1 text-xs font-semibold text-muted-foreground uppercase tracking-wide">
+                {activeSuggestions[0]?.type === 'channel'
+                  ? t('chat.channels')
+                  : activeSuggestions[0]?.type === 'emoji'
+                    ? 'Emoji'
+                    : t('chat.membersAndRoles')}
+              </div>
+              {activeSuggestions.map((item, i) => (
+                <button
+                  key={`${item.type}-${item.id}`}
+                  type="button"
+                  onMouseDown={(e) => {
+                    // prevent blur before click registers
+                    e.preventDefault()
+                    selectSuggestion(item)
+                  }}
+                  className={`w-full flex items-center gap-3 px-3 py-2 text-sm transition-colors ${i === activeIdx
+                    ? 'bg-accent text-accent-foreground'
+                    : 'text-foreground hover:bg-accent/50'
+                    }`}
+                >
+                  {item.type === 'emoji' && item.emojiId && (
+                    <img
+                      src={emojiUrl(item.emojiId, 44)}
+                      alt={item.name}
+                      className="w-6 h-6 shrink-0 object-contain"
+                    />
+                  )}
+                  {item.type === 'emoji' && item.unicodeEmoji && (
+                    <span className="w-6 h-6 shrink-0 flex items-center justify-center text-xl leading-none">{item.unicodeEmoji}</span>
+                  )}
+                  {item.type === 'channel' && (
+                    <Hash className="w-4 h-4 shrink-0 text-muted-foreground" />
+                  )}
+                  {item.type === 'special' && (
+                    <div className="w-6 h-6 rounded-full bg-muted shrink-0 flex items-center justify-center text-[11px] font-semibold text-muted-foreground">
+                      @
+                    </div>
+                  )}
+                  {item.type === 'user' && (
+                    <div className="w-6 h-6 rounded-full bg-muted shrink-0 flex items-center justify-center text-[11px] font-semibold">
+                      {item.name.charAt(0).toUpperCase()}
+                    </div>
+                  )}
+                  {item.type === 'role' && (
+                    <Shield
+                      className="w-4 h-4 shrink-0"
+                      style={{ color: roleColor(item.color) ?? 'var(--muted-foreground)' }}
+                    />
+                  )}
+                  <span className="font-medium truncate">{item.name}</span>
+                  {item.type === 'emoji' && item.serverName && (
+                    <span className="ml-auto text-xs text-muted-foreground shrink-0 pl-2 truncate max-w-[120px]">{item.serverName}</span>
+                  )}
+                  {item.type === 'role' && (
+                    <span className="ml-auto text-xs text-muted-foreground shrink-0">{t('chat.role')}</span>
+                  )}
+                </button>
+              ))}
+            </>
+          )}
         </div>
       )}
 
@@ -1251,7 +1447,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
                 <input
                   ref={commandOptionInputRef}
                   readOnly
-                  aria-label={`/${selectedApplicationCommand.name}`}
+                  aria-label={`/${selectedCommandDisplay}`}
                   onKeyDown={handleCommandOptionKeyDown}
                   className="sr-only"
                 />
@@ -1259,7 +1455,7 @@ const MentionInput = forwardRef<MentionInputHandle, Props>(function MentionInput
               <div className="flex h-6 w-6 shrink-0 items-center justify-center rounded bg-muted text-muted-foreground">
                 <Bot className="h-4 w-4" />
               </div>
-              <span className="shrink-0 font-semibold text-foreground">/{selectedApplicationCommand.name}</span>
+              <span className="shrink-0 font-semibold text-foreground">/{selectedCommandDisplay}</span>
               {visibleOptionRows.map((option) => {
                 const value = commandOptionDrafts[option.name] ?? ''
                 const isActive = option.name === activeCommandOption?.name
