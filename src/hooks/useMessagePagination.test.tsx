@@ -22,7 +22,7 @@ function HookProbe({
   channelId: string
   channelLastMessageId?: string
 }) {
-  const { rows, isLoadingInitial, mode, loadOlder, loadNewer } = useMessagePagination(
+  const { rows, isLoadingInitial, isLoadingNewer, mode, loadOlder, loadNewer } = useMessagePagination(
     channelId,
     undefined,
     channelLastMessageId,
@@ -31,6 +31,7 @@ function HookProbe({
   return (
     <div>
       <div data-testid="loading">{String(isLoadingInitial)}</div>
+      <div data-testid="loading-newer">{String(isLoadingNewer)}</div>
       <div data-testid="mode">{mode}</div>
       <button type="button" onClick={loadOlder}>
         load older
@@ -388,15 +389,23 @@ describe('useMessagePagination', () => {
       expect(screen.getByTestId('rows').textContent).not.toContain('gap:gap:newer-edge')
     })
 
+    const callsAfterInitialLoad = messageChannelChannelIdGetMock.mock.calls.length
+
     act(() => {
       useMessageStore.getState().removeMessage('channel-1', '500')
     })
+
+    expect(screen.getByTestId('rows').textContent).not.toContain('gap:gap:newer-edge')
+    expect(screen.getByTestId('loading-newer')).toHaveTextContent('false')
+    expect(messageChannelChannelIdGetMock).toHaveBeenCalledTimes(callsAfterInitialLoad)
 
     await waitFor(() => {
       const rows = screen.getByTestId('rows').textContent
       expect(rows).toContain('message:message:200:Read')
       expect(rows).not.toContain('message:message:500:Latest')
       expect(rows).not.toContain('gap:gap:newer-edge')
+      expect(screen.getByTestId('loading-newer')).toHaveTextContent('false')
+      expect(messageChannelChannelIdGetMock).toHaveBeenCalledTimes(callsAfterInitialLoad)
     })
   })
 })

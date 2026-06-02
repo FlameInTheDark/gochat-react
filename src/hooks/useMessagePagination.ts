@@ -1687,6 +1687,15 @@ export function useMessagePagination(
           .filter((m) => m.id != null)
           .map((m) => [String(m.id), m] as const),
       )
+      if (
+        rawKnownLatestMessageId != null &&
+        !messageMap.has(rawKnownLatestMessageId) &&
+        stateContainsLoadedMessage(timelineState, rawKnownLatestMessageId)
+      ) {
+        // The loaded latest message was removed locally; layout cleanup will prune it
+        // without flashing a synthetic newer gap.
+        return
+      }
       const loadedSegments = timelineState.segments.filter(
         (segment): segment is LoadedTimelineSegment => segment.type === 'loaded',
       )
@@ -1729,7 +1738,7 @@ export function useMessagePagination(
 
     setTimelineChannelId(channelId)
     setTimelineState(nextState)
-  }, [channelId, knownLatestMessageId, messages, timelineState])
+  }, [channelId, knownLatestMessageId, messages, rawKnownLatestMessageId, timelineState])
 
   useEffect(() => {
     if (!timelineState) return

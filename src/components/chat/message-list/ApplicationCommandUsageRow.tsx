@@ -46,7 +46,7 @@ export default function ApplicationCommandUsageRow({
     <div className="px-4">
       <div
         className={cn(
-          'relative flex flex-col rounded-xl px-2 py-1 hover:bg-white/[0.025]',
+          'relative flex min-h-[104px] flex-col rounded-xl px-2 py-1 hover:bg-white/[0.025]',
           isFailed && 'bg-red-500/6 hover:bg-red-500/10',
         )}
       >
