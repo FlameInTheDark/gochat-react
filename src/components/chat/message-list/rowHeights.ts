@@ -43,7 +43,7 @@ export function getEstimatedMessageListRowHeight(
     case 'gap':
       return Math.max(row.heightPx, options.minGapHeightPx)
     case 'application-command':
-      return (row.interaction.status === 'failed' ? 96 : 80) + options.chatSpacing
+      return (row.interaction.status === 'failed' || row.interaction.status === 'ephemeral' ? 104 : 84) + options.chatSpacing
     case 'message':
       return estimateMessageRowHeight(row, options.chatSpacing)
   }
