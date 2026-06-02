@@ -2,7 +2,28 @@ import { create } from 'zustand'
 import type { ApplicationCommand, InteractionOptionValue } from '@/lib/applicationCommandsApi'
 import type { DtoMessage } from '@/types'
 
-export type PendingInteractionStatus = 'sending' | 'failed'
+export type PendingInteractionStatus = 'sending' | 'dispatched' | 'deferred' | 'ephemeral' | 'failed'
+
+export interface InteractionResponseData {
+  content?: string
+  flags?: number
+  embeds?: unknown[]
+  components?: unknown[]
+  attachments?: unknown[]
+}
+
+export interface InteractionStatusEvent {
+  interaction_id?: string | number
+  application_id?: string | number
+  command_id?: string | number
+  command_name?: string
+  channel_id?: string | number
+  guild_id?: string | number | null
+  user_id?: string | number
+  state?: string
+  response?: InteractionResponseData | null
+  message?: DtoMessage | null
+}
 
 export interface PendingInteraction {
   localId: string
@@ -18,6 +39,8 @@ export interface PendingInteraction {
   userAvatarUrl?: string | null
   options: InteractionOptionValue[]
   status: PendingInteractionStatus
+  ephemeralResponse?: InteractionResponseData | null
+  ephemeralContent?: string | null
   createdAt: number
 }
 
@@ -26,6 +49,7 @@ interface InteractionState {
   addPendingInteraction: (interaction: PendingInteraction) => void
   attachInteractionId: (localId: string, interactionId: string) => void
   markInteractionFailed: (localId: string) => void
+  applyInteractionStatus: (event: InteractionStatusEvent) => void
   removePendingInteraction: (localId: string) => void
   removePendingInteractionForMessage: (message: DtoMessage) => void
   findPendingInteraction: (localId: string) => PendingInteraction | null
@@ -98,7 +122,7 @@ export function createPendingInteraction(params: {
   }
 }
 
-export function schedulePendingInteractionFailure(localId: string, timeoutMs = 3_500) {
+export function schedulePendingInteractionFailure(localId: string, timeoutMs = 120_000) {
   clearFailureTimer(localId)
   failureTimers.set(
     localId,
@@ -107,6 +131,27 @@ export function schedulePendingInteractionFailure(localId: string, timeoutMs = 3
       useInteractionStore.getState().markInteractionFailed(localId)
     }, timeoutMs),
   )
+}
+
+function interactionStatusMatches(
+  interaction: PendingInteraction,
+  event: InteractionStatusEvent,
+): boolean {
+  const eventInteractionId = event.interaction_id != null ? String(event.interaction_id) : null
+  if (eventInteractionId && interaction.interactionId === eventInteractionId) return true
+
+  const channelId = event.channel_id != null ? String(event.channel_id) : null
+  const commandId = event.command_id != null ? String(event.command_id) : null
+  const userId = event.user_id != null ? String(event.user_id) : null
+  if (!channelId || !commandId) return false
+  return interaction.channelId === channelId &&
+    interaction.commandId === commandId &&
+    (userId == null || interaction.userId === userId)
+}
+
+function responseContent(response: InteractionResponseData | null | undefined): string | null {
+  const content = response?.content?.trim()
+  return content ? content : null
 }
 
 export const useInteractionStore = create<InteractionState>((set, get) => ({
@@ -127,7 +172,11 @@ export const useInteractionStore = create<InteractionState>((set, get) => ({
       const nextPendingInteractions = updatePendingCollections(
         state.pendingInteractions,
         (interaction) => interaction.localId === localId,
-        (interaction) => ({ ...interaction, interactionId }),
+        (interaction) => ({
+          ...interaction,
+          interactionId,
+          status: interaction.status === 'sending' ? 'dispatched' : interaction.status,
+        }),
       )
       return nextPendingInteractions === state.pendingInteractions
         ? state
@@ -138,8 +187,59 @@ export const useInteractionStore = create<InteractionState>((set, get) => ({
     set((state) => {
       const nextPendingInteractions = updatePendingCollections(
         state.pendingInteractions,
-        (interaction) => interaction.localId === localId && interaction.status === 'sending',
+        (interaction) =>
+          interaction.localId === localId &&
+          (interaction.status === 'sending' || interaction.status === 'dispatched'),
         (interaction) => ({ ...interaction, status: 'failed' }),
+      )
+      return nextPendingInteractions === state.pendingInteractions
+        ? state
+        : { pendingInteractions: nextPendingInteractions }
+    })
+  },
+  applyInteractionStatus: (event) => {
+    const stateName = event.state?.toLowerCase() ?? ''
+    const matched = Object.values(get().pendingInteractions)
+      .flat()
+      .filter((interaction) => interactionStatusMatches(interaction, event))
+    matched.forEach((interaction) => clearFailureTimer(interaction.localId))
+
+    if (matched.length === 0) return
+
+    set((state) => {
+      const nextPendingInteractions = updatePendingCollections(
+        state.pendingInteractions,
+        (interaction) => matched.some((candidate) => candidate.localId === interaction.localId),
+        (interaction) => {
+          const interactionId = event.interaction_id != null
+            ? String(event.interaction_id)
+            : interaction.interactionId
+
+          if (event.message || stateName === 'responded' || stateName === 'modal' || stateName === 'deleted') {
+            return null
+          }
+          if (stateName === 'failed' || stateName === 'expired') {
+            return { ...interaction, interactionId, status: 'failed' }
+          }
+          if (stateName === 'ephemeral' || stateName === 'ephemeral_followup') {
+            return {
+              ...interaction,
+              interactionId,
+              status: 'ephemeral',
+              ephemeralResponse: event.response ?? null,
+              ephemeralContent: responseContent(event.response),
+            }
+          }
+          if (stateName === 'deferred') {
+            return {
+              ...interaction,
+              interactionId,
+              status: 'deferred',
+              ephemeralResponse: event.response ?? interaction.ephemeralResponse ?? null,
+            }
+          }
+          return { ...interaction, interactionId }
+        },
       )
       return nextPendingInteractions === state.pendingInteractions
         ? state

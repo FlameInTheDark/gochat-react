@@ -8,7 +8,6 @@ import {
   Ban,
   CornerUpRight,
   Copy,
-  Component,
   Hash,
   MessageSquare,
   MoreHorizontal,
@@ -67,6 +66,7 @@ import EmojiPicker, { type CustomEmojiGroup } from '@/components/chat/EmojiPicke
 import InviteEmbed from '@/components/chat/InviteEmbed'
 import MessageEmbed from '@/components/chat/MessageEmbed'
 import GifEmbed from '@/components/chat/GifEmbed'
+import ApplicationCommandUsageHeader from '@/components/chat/message-list/ApplicationCommandUsageHeader'
 import { extractGifUrls, isGifOnlyMessage } from '@/lib/gifUrls'
 import { useGifStore } from '@/stores/gifStore'
 import { subscribeChannel, unsubscribeChannel } from '@/services/wsService'
@@ -479,23 +479,6 @@ export default function MessageItem({
   function handleAuthorClick(e: React.MouseEvent<HTMLElement>) {
     e.stopPropagation()
     openAuthorProfileFromElement(e.currentTarget)
-  }
-
-  function handleInteractionUserClick(e: React.MouseEvent<HTMLElement>) {
-    e.stopPropagation()
-    if (!interactionUserId) return
-    const rect = e.currentTarget.getBoundingClientRect()
-    if (resolver?.onUserClick) {
-      resolver.onUserClick(interactionUserId, rect.right, rect.top)
-      return
-    }
-    openUserProfile(
-      interactionUserId,
-      serverId ?? null,
-      rect.right,
-      rect.top,
-      interactionUserName ?? t('common.unknown'),
-    )
   }
 
   function handleReferencedAuthorClick(e: React.MouseEvent) {
@@ -1093,22 +1076,12 @@ export default function MessageItem({
               </div>
             )}
             {showInteractionUsage && (
-              <div className="relative flex items-center gap-2 pl-12 text-sm text-muted-foreground">
-                <div className="absolute left-[27px] top-5 h-5 w-px bg-border/80" />
-                <button
-                  type="button"
-                  onClick={handleInteractionUserClick}
-                  data-message-interactive="true"
-                  className="min-w-0 truncate font-semibold text-foreground hover:underline"
-                >
-                  {interactionUserName}
-                </button>
-                <span>{t('chat.usedApplicationCommand', { defaultValue: 'used' })}</span>
-                <span className="inline-flex min-w-0 items-center gap-1 rounded-sm bg-blue-500/18 px-1.5 py-0.5 text-xs font-semibold text-blue-300">
-                  <Component className="h-3 w-3 shrink-0" />
-                  <span className="truncate">{interactionCommandName}</span>
-                </span>
-              </div>
+              <ApplicationCommandUsageHeader
+                userId={interactionUserId}
+                userName={interactionUserName ?? t('common.unknown')}
+                commandName={interactionCommandName}
+                resolver={resolver}
+              />
             )}
             {showReplyPreview && (
               <div

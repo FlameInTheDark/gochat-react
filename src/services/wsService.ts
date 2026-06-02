@@ -11,6 +11,7 @@ import { useAuthStore } from '@/stores/authStore'
 import { useDMCallStore } from '@/stores/dmCallStore'
 import { hasDMCallParticipants } from './dmCallApi'
 import { useEmojiStore } from '@/stores/emojiStore'
+import { useInteractionStore, type InteractionStatusEvent } from '@/stores/interactionStore'
 import { playMentionSound } from '@/lib/sounds'
 import { refreshAuthToken } from '@/lib/authRefresh'
 import { ChannelType, type DtoChannel, type DtoMessage, type DtoMessageReaction } from '@/types'
@@ -532,6 +533,8 @@ interface WsDmNotification {
   }
 }
 
+type WsApplicationCommandInteractionStatus = InteractionStatusEvent
+
 interface WsThreadEvent {
   guild_id?: string | number
   thread?: DtoChannel
@@ -724,6 +727,19 @@ function handleMessage(event: MessageEvent) {
 
   // ── Op 0: dispatched events ───────────────────────────────────────────────
   if (op === 0) {
+    // t=601: invoker-only application command lifecycle status.
+    if (t === 601) {
+      const eventData = d as WsApplicationCommandInteractionStatus | undefined
+      if (eventData) {
+        useInteractionStore.getState().applyInteractionStatus(eventData)
+        if (eventData.message?.channel_id !== undefined) {
+          useMessageStore.getState().receiveMessage(String(eventData.message.channel_id), eventData.message)
+        }
+      }
+      window.dispatchEvent(new CustomEvent('ws:application_command_interaction_status', { detail: d }))
+      return
+    }
+
     // ── Message events ───────────────────────────────────────────────────────
 
     // t=100: Message Create (channel subscription)
